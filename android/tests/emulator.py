@@ -1483,6 +1483,10 @@ def test_standby_notices(f, launch, sounds):
 
     def card(name, body, found=None):
         ui = views()
+        # A text can already be visible beneath a call. Wait for the
+        # call to expire before checking the standalone standby layout.
+        if 'callCard' in ui:
+            return False
         if ui.get('noticeName', {}).get('text') != name or ui.get('noticeBody', {}).get('text') != body:
             return False
         assert ui['status'].get('text') == 'Tap to wake' and 'handle' not in ui
