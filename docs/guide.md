@@ -251,7 +251,7 @@ Some mission-specific WhatUp replies still need testing. When reporting a proble
 
 ## Screenshots
 
-These are live captures from the development build on a REDMAGIC 9 with PengVIn.
+These are live captures on a REDMAGIC 9 with PengVIn.
 
 | WhatUp | Apps | Controls |
 | :---: | :---: | :---: |
@@ -276,6 +276,22 @@ The [optional touch build](../pengvin/ifruit-companion/sdk/README.md#sunshine) l
 | The Contractor | Sunshine | TRAP |
 | :---: | :---: | :---: |
 | ![Back is available as The Contractor draws its menu](images/phone-loading.png) | ![Sunshine explains how to move and select the highlight](images/phone-sunshine.png) | ![Stash tab selected in TRAP](images/phone-trap.png) |
+
+### Calls, alerts, camera and typing
+
+Incoming PhoneComms calls, live and standby notifications, timed **TRAP** requests, the live camera viewfinder and Android keyboard typing in **PengTube**:
+
+| Incoming call and text | Connected call | Timed request (TRAP) |
+| :---: | :---: | :---: |
+| ![Harbor Dispatch incoming call with Decline and Answer buttons and a Marina text underneath](images/phone-call-incoming.png) | ![Connected call with End call button and a Marina message below](images/phone-call-connected.png) | ![TRAP timed offer from Carmen with 40s countdown and Decline, Later, Accept buttons](images/phone-offer.png) |
+
+| Standby text | Live notification banner | Expanded alert and controls |
+| :---: | :---: | :---: |
+| ![Marv Tolliver message from Real Garages VI on the standby screen](images/phone-notification-standby.png) | ![Marina message banner floating above the Kelly County Weather screen](images/phone-notification.png) | ![Contractor notification expanded above the Android controls sheet](images/phone-notification-expanded.png) |
+
+| Live camera viewfinder | Android keyboard typing |
+| :---: | :---: |
+| ![Live iFruit camera viewfinder with Photo, Selfie, Light, zoom and gyro controls](images/phone-camera.png) | ![Native Android keyboard inserting text into PengTube search](images/phone-typing.png) |
 
 <details>
 <summary>Earlier examples from Android, PengVIn and Vodka</summary>
