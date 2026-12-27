@@ -79,7 +79,8 @@ final class WsClient implements Runnable {
     void receiveStatus(CompanionClient.Status status, long frameAge) {
         if (frameAge < 0 || frameAge > 500) {
             status.endedCallId = 0;
-            status.gameCall = status.gameMessage = null;
+            status.gameCall = null;
+            status.gameMessages.clear();
             status.drive = "";
             status.inVehicle = false;
         }

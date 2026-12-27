@@ -152,7 +152,8 @@ public final class CompanionClient {
         boolean standbyNotices, promptPresent, callHandoff;
         int endedCallId;
         long deliveryDelay;
-        Notice notice, gameCall, gameMessage;
+        Notice notice, gameCall;
+        final List<Notice> gameMessages = new ArrayList<>();
         String icon, drive = "";
         int tone;
         boolean inVehicle;
@@ -340,7 +341,17 @@ public final class CompanionClient {
                 s.tone = nativeCall.optInt("tone", 0);
             }
         }
-        s.gameMessage = Notice.parse(o.optJSONObject("game_message"));
+        JSONArray messages = o.optJSONArray("game_messages");
+        if (messages != null && messages.length() <= 8) {
+            for (int i = 0; i < messages.length(); i++) {
+                Notice item = Notice.parse(messages.optJSONObject(i));
+                if (item != null && !item.call) s.gameMessages.add(item);
+            }
+        }
+        if (s.gameMessages.isEmpty()) {
+            Notice single = Notice.parse(o.optJSONObject("game_message"));
+            if (single != null && !single.call) s.gameMessages.add(single);
+        }
         JSONObject nav = o.optJSONObject("drive");
         if (nav != null && s.gameHooked && Boolean.TRUE.equals(nav.opt("vehicle"))) {
             s.inVehicle = true;

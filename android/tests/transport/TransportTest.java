@@ -682,10 +682,10 @@ public final class TransportTest {
                 assert !ws.sendEdit(8, field, insert, () -> true) : "HTTP snapshot armed typing";
                 CompanionClient.Status stale = new CompanionClient.Status();
                 stale.gameCall = CompanionClient.Notice.from(1,900,"call","Marina","");
-                stale.gameMessage = CompanionClient.Notice.from(2,900,"sms","Marina","Hello");
+                stale.gameMessages.add(CompanionClient.Notice.from(2,900,"sms","Marina","Hello"));
                 stale.drive = "Driving";
                 ws.receiveStatus(stale, 1200);
-                assert stale.gameCall == null && stale.gameMessage == null && stale.drive.isEmpty();
+                assert stale.gameCall == null && stale.gameMessages.isEmpty() && stale.drive.isEmpty();
                 ws.receiveStatus(field, 0);
                 assert !ws.sendEdit(8, field, insert, () -> false) : "inactive field";
                 assert !ws.sendEdit(8, page, insert, () -> true) : "gesture page armed typing";
@@ -739,6 +739,13 @@ public final class TransportTest {
                 connected.phonePrompt = PhonePrompt.call(22, 5, "connected", "Marina", 1600);
                 ws.receiveStatus(connected, 0);
                 assert !ws.sendPrompt(standby, offer.tap(PhonePrompt.Action.DECLINE), () -> true);
+                CompanionClient.Status batch = new CompanionClient.Status();
+                batch.gameMessages.add(CompanionClient.Notice.from(18, 2000, "sms", "Sender", "First"));
+                ws.receiveStatus(batch, 501);
+                assert batch.gameMessages.isEmpty() : "stale frame delivered native texts";
+                batch.gameMessages.add(CompanionClient.Notice.from(19, 2000, "sms", "Sender", "Second"));
+                ws.receiveStatus(batch, 35);
+                assert batch.gameMessages.size() == 1 : "fresh frame lost native texts";
                 CompanionClient.Status text = new CompanionClient.Status();
                 text.receivedAt = 1000;
                 text.phonePrompt = PhonePrompt.offer(22, 1, "TRAP", "Ana", "Meet up?", 30, 1400);

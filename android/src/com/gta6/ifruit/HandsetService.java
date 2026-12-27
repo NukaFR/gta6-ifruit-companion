@@ -7,6 +7,8 @@ import android.graphics.drawable.Icon;
 import android.media.*;
 import android.net.Uri;
 import android.os.*;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -223,8 +225,7 @@ public final class HandsetService extends Service implements WsClient.Listener {
             }
             long received = s.receivedAt - s.deliveryDelay;
             updateDrive(s.drive);
-            message(s.notice, texts, received);
-            message(s.gameMessage, nativeTexts, received);
+            messages(s, received);
             PhonePrompt p = s.phonePrompt;
             CompanionClient.Notice n = s.gameCall != null ? s.gameCall : s.notice;
             if (manager.getNotificationChannel(CALLS).getImportance()
@@ -265,20 +266,60 @@ public final class HandsetService extends Service implements WsClient.Listener {
                 card(NAV, "iFruit · Driving", info).setCategory(Notification.CATEGORY_NAVIGATION).build());
     }
 
-    private void message(CompanionClient.Notice n, Handset.Dedup gate, long received) {
-        if (n == null || n.call || now() - received >= n.remainingMs || !gate.first(n.id, now())
-                || foreground)
+    private boolean freshText(CompanionClient.Notice n, Handset.Dedup gate, long received) {
+        return n != null && !n.call && now() - received < n.remainingMs && gate.first(n.id, now());
+    }
+
+    private void messages(CompanionClient.Status status, long received) {
+        List<CompanionClient.Notice> fresh = new ArrayList<>();
+        if (freshText(status.notice, texts, received))
+            fresh.add(status.notice);
+        for (CompanionClient.Notice n : status.gameMessages)
+            if (freshText(n, nativeTexts, received))
+                fresh.add(n);
+        if (fresh.isEmpty() || foreground ||
+                manager.getNotificationChannel(MESSAGES).getImportance() == NotificationManager.IMPORTANCE_NONE)
             return;
-        if (manager.getNotificationChannel(MESSAGES).getImportance() == NotificationManager.IMPORTANCE_NONE)
-            return;
+
+        // Read back only this service's still-visible card. A dismissal or a
+        // timeout must also clear the conversation on the next delivery.
+        List<Notification.MessagingStyle.Message> history = new ArrayList<>();
+        for (android.service.notification.StatusBarNotification posted : manager.getActiveNotifications()) {
+            if (posted.getId() != MESSAGE)
+                continue;
+            Notification.Style style = Notification.Builder.recoverBuilder(this, posted.getNotification()).getStyle();
+            if (style instanceof Notification.MessagingStyle)
+                history.addAll(((Notification.MessagingStyle) style).getMessages());
+        }
+        long timestamp = System.currentTimeMillis();
+        boolean vibrate = false;
+        for (CompanionClient.Notice n : fresh) {
+            Person sender = new Person.Builder().setName(n.name).build();
+            history.add(new Notification.MessagingStyle.Message(n.body, timestamp, sender));
+            vibrate |= n.vibrate;
+        }
+        Notification.MessagingStyle conversation =
+                new Notification.MessagingStyle(new Person.Builder().setName("You").build());
+        int start = Math.max(0, history.size() - 8);
+        CompanionClient.Notice last = fresh.get(fresh.size() - 1);
+        boolean multiple = false;
+        for (int i = start; i < history.size(); i++) {
+            Notification.MessagingStyle.Message m = history.get(i);
+            if (m.getTimestamp() < timestamp - 120000)
+                continue;
+            conversation.addMessage(m);
+            multiple |= m.getSenderPerson() != null && !last.name.contentEquals(m.getSenderPerson().getName());
+        }
+        if (multiple)
+            conversation.setGroupConversation(true).setConversationTitle("iFruit messages");
         manager.notify(MESSAGE,
-                card(MESSAGES, n.name, n.body)
-                        .setStyle(new Notification.BigTextStyle().bigText(n.body))
+                card(MESSAGES, last.name, last.body)
+                        .setStyle(conversation)
                         .setCategory(Notification.CATEGORY_MESSAGE)
                         .setAutoCancel(true)
                         .setTimeoutAfter(120000)
                         .build());
-        if (n.vibrate && Config.hapticsEnabled(this) && audibleOrVibrate())
+        if (vibrate && Config.hapticsEnabled(this) && audibleOrVibrate())
             getSystemService(Vibrator.class)
                     .vibrate(VibrationEffect.createOneShot(75, VibrationEffect.DEFAULT_AMPLITUDE));
         if (audible()) {

@@ -52,8 +52,13 @@ final class Handset {
             if (id <= 0)
                 return false;
             for (int i = 0; i < ids.length; i++)
-                if (ids[i] == id && now - times[i] <= 10000)
-                    return false;
+                if (ids[i] == id) {
+                    // Count silence since the last snapshot carrying this ID.
+                    // A continuous stream must never bring back a dismissed text.
+                    boolean quiet = now - times[i] > 10000;
+                    times[i] = now;
+                    return quiet;
+                }
             times[index] = now;
             ids[index] = id;
             index = (index + 1) % ids.length;

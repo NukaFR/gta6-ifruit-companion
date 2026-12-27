@@ -14,7 +14,7 @@ static TONE: Mutex<Ring> = Mutex::new(Ring {
 static TRACE: AtomicBool = AtomicBool::new(false);
 static REGISTRY: AtomicBool = AtomicBool::new(false);
 static LABELS: AtomicBool = AtomicBool::new(false);
-static HISTORY: Mutex<(u64, Vec<(u32, u32)>)> = Mutex::new((0, Vec::new()));
+static HISTORY: std::sync::LazyLock<Mutex<Inbox>> = std::sync::LazyLock::new(Default::default);
 
 fn class(obj: u64) -> u32 {
     u32_at(u64_at(obj).wrapping_add(24))
@@ -311,7 +311,7 @@ fn reference(raw: u64) -> u32 {
     let value = u64_at(u64_at(raw.wrapping_add(24)).wrapping_add(40));
     if value >> 56 == 4 { value as u32 } else { 0 }
 }
-fn items(list: u64) -> Option<Vec<u64>> {
+fn items(list: u64) -> Option<Vec<(u64, u32)>> {
     if !ptr_ok(list) {
         return None;
     }
@@ -335,7 +335,7 @@ fn items(list: u64) -> Option<Vec<u64>> {
                 return None;
             }
             let item = u64_at(wrapper + 8);
-            ptr_ok(item).then_some(item)
+            ptr_ok(item).then_some((item, u32_at(wrapper + 16)))
         })
         .collect()
 }
@@ -386,46 +386,184 @@ fn live_object(name: u32, expected: u32, previous: &AtomicU64) -> Option<(u64, u
     }
     (ptr_ok(saved) && class(saved) == expected).then_some((saved, saved))
 }
-fn message() -> Option<(u32, String, String)> {
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Body {
+    Label(u32),
+    Rendered(String),
+}
+impl Body {
+    fn resolve(&self, lookup: &impl Fn(u32) -> Option<String>) -> Option<String> {
+        match self {
+            Self::Label(id) => lookup(*id),
+            Self::Rendered(text) => Some(text.clone()),
+        }
+    }
+}
+
+fn rendered_text(read: impl Fn(usize) -> Option<[u8; 16]>) -> Option<String> {
+    let mut bytes = Vec::new();
+    for offset in (0..512).step_by(16) {
+        let part = read(offset)?;
+        if let Some(n) = part.iter().position(|&b| b == 0) {
+            bytes.extend_from_slice(&part[..n]);
+            let text = std::str::from_utf8(&bytes).ok()?.trim();
+            return (!text.is_empty()
+                && !text.chars().any(|c| c.is_control() && !c.is_whitespace()))
+            .then(|| text.to_owned());
+        }
+        bytes.extend_from_slice(&part);
+    }
+    None
+}
+
+// The 1.0.2.1 WhatUp HUD also uses a localized text box with a
+// preformatted UTF-8 result. Its zero-tagged word is NOT a label.
+fn message_body(obj: u64, kind: u32) -> Option<Body> {
+    let id = match kind {
+        0xf1d96bc4 => u32_at(obj + 16),
+        0x903cfebb | 0xcc2e90b3 => u32_at(obj + 20),
+        _ => return None,
+    };
+    if id != 0 {
+        return Some(Body::Label(id));
+    }
+    if kind == 0xf1d96bc4 {
+        return None;
+    }
+    let raw = u64_at(obj + 24);
+    let hash = reference(raw);
+    if hash != 0 {
+        return Some(Body::Label(hash));
+    }
+    if kind != 0x903cfebb || !ptr_ok(raw) || class(raw) != 0xa37b6922 {
+        return None;
+    }
+    let value = u64_at(raw + 24);
+    if !ptr_ok(value) || u64::from_le_bytes(copy(value + 40)?) >> 56 != 0 {
+        return None;
+    }
+    let ptr = u64_at(value + 16);
+    if !(0x10000..(1 << 47)).contains(&ptr) {
+        return None;
+    }
+    rendered_text(|off| copy(ptr + off as u64)).map(Body::Rendered)
+}
+
+#[derive(Clone)]
+struct Row {
+    uid: u32,
+    position: u32,
+    body: Body,
+    sender: u32,
+    incoming: bool,
+}
+
+// Seed from the first valid snapshot. Stable game IDs and body ordinals
+// survive heap compaction and distinguish two identical replies. A missing
+// label can be transient while the game streams its language resources.
+#[derive(Default)]
+struct Inbox {
+    provider: Option<u64>,
+    rows: std::collections::BTreeMap<(u32, u32, Body), Option<Instant>>,
+}
+impl Inbox {
+    fn scan(
+        &mut self,
+        now: Instant,
+        provider: u64,
+        rows: &[Row],
+        lookup: impl Fn(u32) -> Option<String>,
+    ) -> Vec<(String, String)> {
+        let initialized = self.provider.replace(provider) == Some(provider);
+        let mut next = std::collections::BTreeMap::new();
+        let mut messages = Vec::new();
+        for row in rows {
+            let key = (row.uid, row.position, row.body.clone());
+            let pending = next
+                .entry(key)
+                .or_insert_with_key(|key| self.rows.get(key).copied().unwrap_or(Some(now)));
+            if !initialized || !row.incoming {
+                *pending = None;
+            }
+            let Some(since) = *pending else {
+                continue;
+            };
+            if now.duration_since(since) >= std::time::Duration::from_secs(8) {
+                *pending = None;
+            } else if messages.len() < 8
+                && let Some(body) = row.body.resolve(&lookup)
+            {
+                let sender = lookup(row.sender);
+                if row.sender != 0
+                    && sender.is_none()
+                    && now.duration_since(since) < std::time::Duration::from_millis(1200)
+                {
+                    continue;
+                }
+                messages.push((sender.unwrap_or_else(|| "iFruit".into()), body));
+                *pending = None;
+            }
+        }
+        self.rows = next;
+        messages
+    }
+}
+// Incoming SMS bubbles can have _hasUnreadMessages clear even while
+// WhatUp marks them new. Only alert on insertion after the initial scan.
+fn incoming_body(template: u32, kind: u32, unread: bool) -> bool {
+    // VISE game_ui.cpp: the outer context chooses Message_Incoming.
+    // A ringing call also has a BodyText and must not post another alert.
+    if kind == 0x903cfebb {
+        template == 0xa71d97b9
+    } else {
+        unread
+    }
+}
+fn messages(now: Instant) -> Option<Vec<(String, String)>> {
     let (provider, sequence) = live_object(0x82ea56e5, 0x16978fa7, &PROVIDER)?;
     let list = items(u64_at(provider + 40))?;
-    let mut history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
-    let mut current = Vec::new();
-    let mut result = None;
-    for obj in list {
-        if class(obj) != 0x4c7e4923 || u8_at(obj + 32) == 0 {
+    let mut rows = Vec::new();
+    for (obj, template) in list {
+        if class(obj) != 0x4c7e4923 {
             continue;
         }
         let uid = u32_at(obj + 8);
-        let Some(body) = items(u64_at(obj + 40)).and_then(|mut v| v.pop()) else {
-            continue;
-        };
-        let hash = match class(body) {
-            0xf1d96bc4 => u32_at(body + 16),
-            0x903cfebb | 0xcc2e90b3 => match u32_at(body + 20) {
-                0 => reference(u64_at(body + 24)),
-                id => id,
-            },
-            _ => continue,
-        };
-        current.push((uid, hash));
-        if history.0 != sequence || history.1.contains(&(uid, hash)) {
-            continue;
-        }
-        let name = match u32_at(obj + 20) {
+        let sender = match u32_at(obj + 20) {
             0 => reference(u64_at(obj + 24)),
             id => id,
         };
-        if let Some(text) = label(hash) {
-            result = Some((
-                uid ^ hash,
-                label(name).unwrap_or_else(|| "iFruit".into()),
-                text,
-            ));
+        let unread = u8_at(obj + 32) != 0;
+        let list = u64_at(obj + 40);
+        if list == 0 {
+            continue;
+        }
+        let bodies = items(list)?;
+        let offset = u32_at(list + 16).checked_sub(bodies.len() as u32)?;
+        for (i, (body, _)) in bodies.into_iter().enumerate() {
+            let kind = class(body);
+            if let Some(body) = message_body(body, kind) {
+                rows.push(Row {
+                    uid,
+                    position: offset + i as u32,
+                    body,
+                    sender,
+                    incoming: incoming_body(template, kind, unread),
+                });
+            }
         }
     }
-    *history = (sequence, current);
-    result
+    let mut history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    if TRACE.load(Ordering::Relaxed) && history.provider != Some(sequence) {
+        log_msg(&format!(
+            "iFruit handset inbox initialized, existing rows={}",
+            rows.len()
+        ));
+    }
+    let fresh = history.scan(now, sequence, &rows, label);
+    if TRACE.load(Ordering::Relaxed) && !fresh.is_empty() {
+        log_msg(&format!("iFruit handset fresh text count={}", fresh.len()));
+    }
+    Some(fresh)
 }
 fn live_tone(tone: u64, registered: u64, now: u64) -> Option<u8> {
     let played = tone >> 8;
@@ -494,11 +632,14 @@ pub(crate) fn sample(bridge: &Bridge, playing: bool, invoke: &Native<'_>) {
         return;
     }
     if playing {
-        bridge
-            .events
-            .update(now, call(invoke), message(), drive(invoke));
+        bridge.events.update(
+            now,
+            call(invoke),
+            messages(now).unwrap_or_default(),
+            drive(invoke),
+        );
     } else {
-        bridge.events.update(now, None, None, None);
+        bridge.events.update(now, None, vec![], None);
     }
     bridge.notify_status();
 }
@@ -506,6 +647,170 @@ pub(crate) fn sample(bridge: &Bridge, playing: bool, invoke: &Native<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localized_message_requires_a_bounded_terminated_utf8_string() {
+        let mut bytes = [0u8; 32];
+        let body = "Meet me at café 🚕".as_bytes();
+        bytes[..body.len()].copy_from_slice(body);
+        assert_eq!(
+            rendered_text(|off| Some(bytes[off..off + 16].try_into().unwrap())).as_deref(),
+            Some("Meet me at café 🚕")
+        );
+        assert_eq!(rendered_text(|_| Some([b'x'; 16])), None);
+        assert_eq!(rendered_text(|_| None), None);
+        assert_eq!(rendered_text(|_| Some([0; 16])), None);
+        bytes[0] = 0xff;
+        assert_eq!(
+            rendered_text(|off| Some(bytes[off..off + 16].try_into().unwrap())),
+            None
+        );
+    }
+
+    #[test]
+    fn whatup_hud_is_new_even_if_the_condensed_unread_flag_is_clear() {
+        let mut inbox = Inbox::default();
+        let now = Instant::now();
+        let lookup = |n: u32| Some(n.to_string());
+        let mut row = Row {
+            uid: 5,
+            position: 0,
+            sender: 6,
+            body: Body::Rendered("Checked in".into()),
+            incoming: incoming_body(0xa71d97b9, 0x903cfebb, false),
+        };
+        // The first scan only seeds history. Delivery is based on a new
+        // HUD row, never on toggling an old conversation's unread flag.
+        assert!(
+            inbox
+                .scan(now, 1, std::slice::from_ref(&row), lookup)
+                .is_empty()
+        );
+        row.uid += 1;
+        assert_eq!(
+            inbox.scan(now, 1, std::slice::from_ref(&row), lookup),
+            [("6".into(), "Checked in".into())]
+        );
+        assert!(
+            inbox
+                .scan(now, 1, std::slice::from_ref(&row), lookup)
+                .is_empty()
+        );
+        assert!(!incoming_body(0xe6c53148, 0xcc2e90b3, false));
+        assert!(
+            !incoming_body(0xe6c53148, 0x903cfebb, false),
+            "a call card is not a text"
+        );
+    }
+
+    #[test]
+    fn inbox_ignores_backlog_and_retries_missing_text_across_compaction() {
+        let mut inbox = Inbox::default();
+        let now = Instant::now();
+        let seed = Row {
+            uid: 90,
+            position: 0,
+            body: Body::Label(70),
+            sender: 5,
+            incoming: true,
+        };
+        let later = Row {
+            position: 1,
+            ..seed.clone()
+        };
+        let other = Row {
+            uid: 91,
+            body: Body::Label(71),
+            sender: 6,
+            ..seed.clone()
+        };
+        let lookup = |n: u32| Some(n.to_string());
+        assert!(
+            inbox
+                .scan(now, 1, std::slice::from_ref(&seed), lookup)
+                .is_empty()
+        );
+        let rows = [seed.clone(), later, other.clone()];
+        assert_eq!(
+            inbox.scan(now, 1, &rows, |n| (n != 70).then(|| n.to_string())),
+            [("6".into(), "71".into())]
+        );
+        assert_eq!(
+            inbox.scan(now, 1, &rows, lookup),
+            [("5".into(), "70".into())]
+        );
+        assert!(inbox.scan(now, 1, &rows, lookup).is_empty());
+        assert!(inbox.scan(now, 2, &rows, lookup).is_empty());
+        assert!(inbox.scan(now, 2, &[], lookup).is_empty());
+        assert_eq!(
+            inbox.scan(now, 2, &[seed, other], lookup),
+            [("5".into(), "70".into()), ("6".into(), "71".into())]
+        );
+    }
+
+    #[test]
+    fn inbox_waits_for_sender_and_bounds_an_unusually_large_burst() {
+        let mut inbox = Inbox::default();
+        let now = Instant::now();
+        let rows: Vec<Row> = (0..10)
+            .map(|position| Row {
+                uid: 1,
+                position,
+                body: Body::Label(90),
+                sender: 3,
+                incoming: true,
+            })
+            .collect();
+        let lookup = |n: u32| Some(n.to_string());
+        inbox.scan(now, 5, &[], lookup);
+        assert!(
+            inbox
+                .scan(now, 5, &rows, |n| (n != 3).then(|| n.to_string()))
+                .is_empty()
+        );
+        let first = inbox.scan(now, 5, &rows, lookup);
+        assert_eq!(first.len(), 8);
+        assert!(first.iter().all(|(who, _)| who == "3"));
+        assert_eq!(inbox.scan(now, 5, &rows, lookup).len(), 2);
+        assert!(inbox.scan(now, 5, &rows, lookup).is_empty());
+    }
+
+    #[test]
+    fn inbox_never_replays_read_or_expired_messages() {
+        let mut inbox = Inbox::default();
+        let now = Instant::now();
+        let row = Row {
+            uid: 8,
+            position: 0,
+            body: Body::Label(99),
+            sender: 6,
+            incoming: true,
+        };
+        let read = Row {
+            incoming: false,
+            ..row.clone()
+        };
+        let lookup = |n: u32| Some(n.to_string());
+        assert!(inbox.scan(now, 1, &[], lookup).is_empty());
+        assert!(inbox.scan(now, 1, &[read], lookup).is_empty());
+        assert!(
+            inbox
+                .scan(now, 1, std::slice::from_ref(&row), lookup)
+                .is_empty()
+        );
+        let fresh = Row { uid: 9, ..row };
+        assert!(
+            inbox
+                .scan(now, 1, std::slice::from_ref(&fresh), |_| None)
+                .is_empty()
+        );
+        let late = now + std::time::Duration::from_secs(12);
+        assert!(
+            inbox
+                .scan(late, 1, std::slice::from_ref(&fresh), lookup)
+                .is_empty()
+        );
+    }
 
     #[test]
     fn registry_ignores_vacant_entries_and_selects_named_holder() {

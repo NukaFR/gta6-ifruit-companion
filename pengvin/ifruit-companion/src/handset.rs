@@ -2,6 +2,42 @@
 mod tests {
     use super::*;
     #[test]
+    fn native_texts_survive_coalescing_and_expire_independently() {
+        let h = Handset::default();
+        let now = Instant::now();
+        h.update(
+            now,
+            None,
+            vec![("A".into(), "one".into()), ("B".into(), "two".into())],
+            None,
+        );
+        let mut v = json!({});
+        h.write(&mut v);
+        assert_eq!(v["game_messages"][0]["body"], "one");
+        assert_eq!(v["game_messages"][1], v["game_message"]);
+        assert_ne!(v["game_messages"][0]["id"], v["game_message"]["id"]);
+        h.update(
+            now + Duration::from_secs(2),
+            None,
+            vec![("B".into(), "two".into())],
+            None,
+        );
+        let mut w = json!({});
+        h.write(&mut w);
+        assert_eq!(w["game_messages"].as_array().unwrap().len(), 3);
+        assert_ne!(w["game_message"]["id"], v["game_message"]["id"]);
+        h.update(now + Duration::from_secs(8), None, vec![], None);
+        let mut last = json!({});
+        h.write(&mut last);
+        assert_eq!(last["game_message"]["body"], "two");
+        assert!(last.get("game_messages").is_none());
+        h.update(now + Duration::from_secs(10), None, vec![], None);
+        let mut cleared = json!({});
+        h.write(&mut cleared);
+        assert!(cleared.get("game_message").is_none());
+    }
+
+    #[test]
     fn stale_events_cannot_authorize_assets() {
         let h = Handset::default();
         let now = Instant::now();
@@ -13,7 +49,7 @@ mod tests {
                 icon: 0x123,
                 tone: 1,
             }),
-            None,
+            vec![],
             None,
         );
         assert!(h.permits("ring1", now));
@@ -21,7 +57,7 @@ mod tests {
         assert!(!h.permits("ring2", now));
         assert!(!h.permits("ring1", now + Duration::from_secs(4)));
         assert!(!h.permits("../audio.rpf", now));
-        h.update(now, None, None, None);
+        h.update(now, None, vec![], None);
         assert!(!h.permits("ring1", now));
     }
     #[test]
@@ -74,7 +110,8 @@ struct State {
     call: Option<Call>,
     drive: Drive,
     id: u32,
-    message: Option<(Instant, Value)>,
+    message_id: u32,
+    messages: std::collections::VecDeque<(Instant, Value)>,
 }
 #[derive(Default)]
 pub(crate) struct Handset {
@@ -96,7 +133,7 @@ impl Handset {
         &self,
         now: Instant,
         call: Option<Call>,
-        message: Option<(u32, String, String)>,
+        messages: Vec<(String, String)>,
         drive: Drive,
     ) {
         let mut s = self.data.lock().unwrap_or_else(|e| e.into_inner());
@@ -104,7 +141,7 @@ impl Handset {
             || s.drive.is_some()
             || call.is_some()
             || drive.is_some()
-            || message.is_some();
+            || !messages.is_empty();
         if call.as_ref().map(|c| c.object) != s.call.as_ref().map(|c| c.object)
             || s.last.is_some_and(|t| now.duration_since(t) > TTL)
         {
@@ -113,14 +150,17 @@ impl Handset {
         s.last = Some(now);
         s.call = call;
         s.drive = drive;
-        let expired = s.message.as_ref().is_some_and(|(t, _)| now >= *t);
-        if expired {
-            s.message = None;
-        }
-        if let Some((uid, name, body)) = message {
-            s.message = Some((
+        let expired = s.messages.front().is_some_and(|(t, _)| now >= *t);
+        s.messages.retain(|(t, _)| now < *t);
+        for (name, body) in messages {
+            s.message_id = (s.message_id % 0x7fffffff) + 1;
+            let id = s.message_id;
+            if s.messages.len() == 8 {
+                s.messages.pop_front();
+            }
+            s.messages.push_back((
                 now + Duration::from_secs(8),
-                json!({"id":(uid%0x7fffffff)+1,"kind":"sms","name":name,"body":body}),
+                json!({"id":id,"kind":"sms","name":name,"body":body}),
             ));
         }
         if active || expired {
@@ -136,11 +176,21 @@ impl Handset {
         if let Some(c) = &s.call {
             v["game_call"] = json!({"id":s.id,"remaining_ms":left.as_millis() as u64,"name":c.name,"icon":format!("{:016x}",c.icon),"tone":c.tone});
         }
-        if let Some((t, msg)) = &s.message
-            && *t > now
-        {
+        // The watch channel can coalesce snapshots. Preserve recent messages
+        // across updates and keep the newest one for single-message clients.
+        let mut batch = Vec::new();
+        for (t, msg) in &s.messages {
+            if *t > now {
+                let mut value = msg.clone();
+                value["remaining_ms"] = json!(t.duration_since(now).as_millis() as u64);
+                batch.push(value);
+            }
+        }
+        if let Some(msg) = batch.last() {
             v["game_message"] = msg.clone();
-            v["game_message"]["remaining_ms"] = json!(t.duration_since(now).as_millis() as u64);
+            if batch.len() > 1 {
+                v["game_messages"] = Value::Array(batch);
+            }
         }
         if let Some(d) = s.drive {
             v["drive"] = match d {

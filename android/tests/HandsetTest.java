@@ -39,7 +39,9 @@ public class HandsetTest {
         check(!seen.first(3, 900));
         check(seen.first(4, 910));
         check(!seen.first(3, 950));
-        check(seen.first(3, 12000));
+        check(!seen.first(3, 10400));
+        check(!seen.first(3, 19300));
+        check(seen.first(3, 30000));
         check(!seen.first(0, 12001));
         check(!Handset.validIcon("../../secret"));
         check(!Handset.validIcon("0000000000000000"));
