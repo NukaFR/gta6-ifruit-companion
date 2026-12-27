@@ -20,7 +20,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         &mut s,
         "local function app_input()",
         r#"do
-    local ok, handset = pcall(function() return require("ifruit_phone").bind(APP_NAME, {swipe_rows=true}) end)
+    local ok, handset = pcall(function() return require("ifruit_phone").bind(APP_NAME, {swipe_rows=true, action_receipts=true}) end)
     if not ok or not handset or not handset.step then handset = nil end
     local allowed = { up = true, down = true, accept = true, back = true, scroll = true }
     local layout, serial = nil, 0
@@ -77,16 +77,14 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         for i, held in ipairs(list_signals()) do
             if held or game_menu.held[i] then blocked = true break end
         end
-        local kind, index = handset.step(phone.rt, serial, serial, blocked, allowed, hit)
+        local kind, index, _, confirm = handset.step(phone.rt, serial, serial, blocked, allowed, hit)
         if kind == "scroll" then
             app.sel = math.clamp(app.sel + index, 1, math.max(1, #app.page.rows))
             if app.sel ~= layout.selected then handset.scrolled() end
             return nil
         end
-        -- A selection may start a booking without immediately changing the page.
-        if kind == "accept" or kind == "back" then phone.cancel() end
         if index then app.sel = index end
-        return kind
+        return kind, confirm
     end
 end
 
@@ -101,9 +99,28 @@ local function app_input()"#,
         elseif pad("DPAD_DOWN") or key(0x28) or s > 0 or gm[2] then "down"
         elseif pad("A") or key(0x0D) or gm[3] then "accept"
         elseif pad("B") or key(0x08) or key(0x1B) or gm[4] then "back" else nil
-    if button then phone.cancel() else button = phone.read() end
+    local confirm, prior = nil, app.sel
+    if button then
+        phone.cancel()
+    else
+        button, confirm = phone.read()
+        if button == "back" or button == "accept" then
+            -- The original handler below dispatches only existing rows.
+            -- Revoke queued presses before a booking or a handoff.
+            if confirm and (button == "back" or p.rows[app.sel]) then confirm() end
+            phone.cancel()
+        end
+    end
     if button == "up" then"#,
     )?;
+    for delta in [-1, 1] {
+        let step = format!("app.sel = Core.move_selection(n, app.sel, {delta})");
+        edit(
+            &mut s,
+            &step,
+            &format!("{step}\n        if confirm and app.sel ~= prior then confirm() end"),
+        )?;
+    }
     for (source, kind) in [
         (r#"pad("DPAD_DOWN") or key(0x28) or s > 0 or gm[2]"#, "down"),
         (r#"pad("A") or key(0x0D) or gm[3]"#, "accept"),

@@ -712,6 +712,7 @@ mod tests {
             }
             let harness = match id {
                 "vise" => Some(comms::HARNESS),
+                "vise-trailer" => Some(include_str!("../../tests/trailer.luau")),
                 "vi-stance" => Some(include_str!("../../tests/stance.luau")),
                 "palmshift" => Some(include_str!("../../tests/palmshift.luau")),
                 "vicehustling" if path == trap_ring::PATH => Some(trap_ring::HARNESS),
@@ -726,6 +727,14 @@ mod tests {
                 let mut exercise = harness
                     .replace("-- INSERT SDK", MODULE)
                     .replace("-- INSERT SCRIPT", adapted);
+                if id == "vise-trailer" {
+                    let begin = adapted.find("do\n    local ok, handset = pcall").unwrap();
+                    let end = adapted.find("local function app_step(dt: number)").unwrap();
+                    let core = mods.join(id).join("scripts/lib/vise_trailer_core.luau");
+                    exercise = exercise
+                        .replace("-- INSERT HANDLER", &adapted[begin..end])
+                        .replace("-- INSERT CORE", &read(&core).unwrap());
+                }
                 if id == "real-garages-vi" {
                     let lib = mods.join(id).join("scripts/lib");
                     for (marker, name) in [

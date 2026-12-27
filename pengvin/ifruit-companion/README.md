@@ -72,7 +72,7 @@ Apps, TRAP and multi-tab ViceGarage lists use [page swipes](VISE.md#swiping-betw
 
 If reloading a VISE script removes the shared UI Kit texture, the supported Apps folder tries to restore its labels and background. A tap that encounters the missing texture is discarded. Back stays available while the folder retries. Once the labels return, tap again.
 
-ViceGarage and The Contractor confirm navigation sounds as they handle a press. Blank areas, blocked Contractor rows and gestures that leave the selection unchanged stay silent. In ViceGarage, a click on a setting means the menu sent the request to the provider. The resulting value still comes from the mod.
+The Apps folder, ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes confirm navigation sounds as they handle a press. Blank areas, locked tiles, blocked Contractor rows and swipes that leave the selection unchanged stay silent. In ViceGarage, a click on a setting means the menu sent the request to the provider. The resulting value still comes from the mod.
 
 In ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes, a vertical swipe moves up to five rows on release and stops at the ends of the list. Slide back to your starting point to cancel. Wait for the new highlight before using Select. [Menus with row swipes](VISE.md#scrolling-a-list) require the current `route_id` for input.
 

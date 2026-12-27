@@ -10,7 +10,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
     edit(
         &mut s,
         "local function giveBack()",
-        r#"local okHandset, handset = pcall(function() return require("ifruit_phone").bind("vicegarage_boathoes", {swipe_rows=true}) end)
+        r#"local okHandset, handset = pcall(function() return require("ifruit_phone").bind("vicegarage_boathoes", {swipe_rows=true, poll_receipts=true}) end)
 if not okHandset or type(handset) ~= "table" or type(handset.step) ~= "function"
     or type(handset.poll) ~= "function" or type(handset.close) ~= "function" then handset = nil end
 local layout, snapshot, version, hits, verified = nil, nil, 0, {}, false
@@ -123,10 +123,11 @@ local function remote()
         -- The app polls before it paints. Wait for a successful new paint
         -- before polling its token, which discards any old queued Back.
         if layout ~= pageKey() then return nil end
-        local action = handset.poll(surface, layout, true)
-        return if action and action.kind == "back" then "back" else nil
+        local action, confirm = handset.poll(surface, layout, true)
+        if action and action.kind == "back" then return "back", confirm end
+        return nil
     end
-    local key, i = handset.step(surface, layout, pageKey(), blocked, allowed, pick)
+    local key, i, _, confirm = handset.step(surface, layout, pageKey(), blocked, allowed, pick)
     if key == "scroll" then
         if page then row = math.clamp(row + i, 1, 2)
         else at = math.clamp(at + i, 1, math.max(1, #state.boats)) end
@@ -136,17 +137,38 @@ local function remote()
     if i then
         if page then row = i else at = i end
     end
-    return key
+    return key, confirm
 end
-local function buttons()
-    local remoteKey = remote()
+local function dispatch(remoteKey, confirm)
+    if remoteKey == "back" and confirm then confirm() end
     local function pressed(key)
         return remoteKey == key or Input.pressed(key)
     end"#,
     )?;
     let (_, body) = source.split_once("local function buttons()")?;
     let (body, _) = body.split_once("\nev.on(")?;
-    edit(&mut s, body, &body.replace("Input.pressed(", "pressed("))?;
+    // Directions can clamp at either end. Compare after the original handler,
+    // including its early returns. A route can be sent without a page change.
+    let mut dispatch = body.replace("Input.pressed(", "pressed(");
+    let route = r#"send("route", tostring(b.id))"#;
+    edit(
+        &mut dispatch,
+        route,
+        &format!("{route}\n                if confirm then confirm() end"),
+    )?;
+    dispatch.push_str(
+        r#"
+local function buttons()
+    local key, confirm = remote()
+    local previous, boat, choice = page, at, row
+    dispatch(key, confirm)
+    if confirm and key ~= "back" and (page ~= previous or boat ~= at or choice ~= row) then
+        confirm()
+    end
+end
+"#,
+    );
+    edit(&mut s, body, &dispatch)?;
     Some(s)
 }
 
@@ -156,6 +178,7 @@ pub(super) const REPLAY: &str = r#"
 local function run(mode)
     local handlers, ack, physical, display = {}, nil, nil, 35
     local launch, failed, requests = true, false, 0
+    local confirmed = {}
     local function noop() end
     local function down(key) return physical == key end
     local vise = {
@@ -163,6 +186,7 @@ local function run(mode)
             on = function(name, f) handlers[name] = f end,
             emit = function(name, msg)
                 if name == "ifruit:page_v1" and msg.open ~= nil then ack = msg end
+                if name == "ifruit:page_v1" and msg.action_seq then table.insert(confirmed, msg) end
                 if name == "vicegarage.boathoes.do" and (msg.what == "order" or msg.what == "route") then
                     requests += 1
                 end
@@ -238,6 +262,7 @@ local function run(mode)
         tick(.01)
         assert(open and not page and requests == 0)
     end
+    assert(ack.action_receipts and #confirmed == 0, "splash accepts only Back and ignores redraws")
     if mode == "early" then
         press("back")
         tick(1.6)
@@ -265,6 +290,9 @@ local function run(mode)
             tick(.01)
             assert(open and not page and requests == 0, "loading input reached the boat list")
             local list = ack
+            press("up")
+            tick(.01)
+            assert(#confirmed == 0, "stale presses and movement past the first row stay silent")
             press("scroll", list, 4)
             press("accept", list)
             tick(.01)
@@ -273,16 +301,23 @@ local function run(mode)
             press("tap")
             tick(.01)
             tick(.01)
+            assert(#confirmed == 1 and confirmed[1].action_seq == seq)
             assert(page and at == 1 and requests == 0, "fresh card tap should only open details")
             press("scroll", ack, 2)
             press("accept")
             tick(.01)
             tick(.01)
             assert(row == 2 and page and requests == 0, "queued press reached route or order")
+            assert(#confirmed == 1)
+            press("accept")
+            tick(.01)
+            assert(requests == 1 and #confirmed == 2 and confirmed[2].action_seq == seq,
+                "route sent without a redraw")
+            requests = 0
             press("back")
             tick(.01)
             tick(.01)
-            assert(open and not page)
+            assert(open and not page and #confirmed == 3 and confirmed[3].action_seq == seq)
         end
     elseif mode == "lost" or mode == "physical" then
         if mode == "lost" then display = 987 else physical = "down" end
@@ -299,8 +334,10 @@ local function run(mode)
         assert(not ack.open and requests == 0, "failed paint retained ownership")
         return
     end
+    local count = #confirmed
     press("back")
     tick(.01)
+    assert(#confirmed == count + 1 and confirmed[#confirmed].action_seq == seq)
     assert(not open and not ack.open and display == 35 and requests == 0, "Back must restore the phone")
 end
 for _, mode in {"splash", "early", "loading", "list", "physical", "lost", "failed"} do run(mode) end

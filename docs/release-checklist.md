@@ -5,7 +5,7 @@ The packaging script prints unchecked items as reminders. Check them off after v
 ## VISE 1.1.0 compatibility
 
 - [ ] Check the packaged VISE build for a consistent native C++ layout before recommending it for mixed phone mods. The original bridge allocated 872 bytes for a 912-byte `ModShopRegistry`. Compiling the bridge and core with `PENGVIN_NATIVE` fixed the mismatch in a local build.
-- [ ] Repeat cold starts and normal window closes with ViceGarage, Boats, Pictures and The Contractor, both with and without the experimental ViceNet adapter. Use copied saves. One run stalled during loading without ViceNet. A repeat reached gameplay, and a run with synthetic ViceNet chats exited with status 0.
+- [ ] Repeat cold starts and normal window closes with ViceGarage, Boats, Pictures and The Contractor, both with and without the experimental ViceNet adapter. Use copied saves. One run stalled during loading without ViceNet. A repeat reached gameplay, and a run with synthetic ViceNet chats exited with status 0. The same loading watchdog fired with ViceHustling and Trailer Hoes in place of The Contractor. Disabling only Pictures in that test profile allowed a clean run and exit. Other runs with Pictures also passed, so the cause is still open.
 
 ## Follow-ups for the release after v0.6.0
 

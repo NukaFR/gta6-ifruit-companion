@@ -2,6 +2,7 @@
 -- Read tap points from the actual draw calls, including the short last page.
 local listeners, names, launches = {}, {}, {}
 local tick, page, held, selected
+local clicks = {}
 local phoneInHand, reported = "phone", nil
 local surface, launch, busy, watched = 35, false, false, false
 local atlas, canLoad, loads, checks = true, true, 0, 0
@@ -25,7 +26,9 @@ local function call(hash, _sig, _entity, _slot, target)
     if name == "HUD::GET_DEFAULT_SCRIPT_RENDERTARGET_RENDER_ID" then return 1 end
 end
 local function emit(topic, msg)
-    if topic == "ifruit:page_v1" and msg.app then page = msg end
+    if topic == "ifruit:page_v1" and msg.app then
+        if msg.action_seq then table.insert(clicks, msg.action_seq) else page = msg end
+    end
     if topic == "pengvin_phone_folder:open" then table.insert(launches, msg.id) end
 end
 local vise = {
@@ -143,16 +146,20 @@ tap({labels["App 1"][1], (labels["App 1"][2] + icons["App 4"].top) / 2}) step()
 tap({(icons["App 1"][1] + icons["App 2"][1]) / 2, icons["App 1"][2]}) step()
 assert(selected == "App 1" and #launches == 0, "held tap, locked icon, label or gap acted on a tile")
 
+assert(page.action_receipts and #clicks == 0, "folder refresh cannot confirm a miss")
 local first = page
 assert(#dots == 2)
 tap(dots[1]) step(2)
 tap({0.5, dots[1][2]}) step(2)
 send("tap", dots[2], page, 900) step(2)
 assert(selected == "App 1" and first.revision == page.revision, "active, ambiguous or held dot")
+assert(#clicks == 0, "unchanged page dot clicked")
 tap(dots[2])
+local firstDot = seq
 tap(icons["App 5"])
 step(3) probe()
 assert(selected == "App 10" and labels["App 12"] and not labels["App 1"], "dot missed page two")
+assert(#clicks == 1 and clicks[1] == firstDot, "page change confirmed an old tile")
 assert(page.revision ~= first.revision and #launches == 0, "dot launched a tile")
 tap(dots[1], first) step()
 assert(selected == "App 10", "stale dot crossed pages")
@@ -187,7 +194,9 @@ tap(labels["App 5"]) step()
 held = nil
 step(2) probe()
 assert(selected == "App 2" and #launches == 0, "held input lost priority between repeats")
+assert(#clicks == 2, "physical moves and lost attachments must stay silent")
 send("left") step(2) probe()
+assert(#clicks == 3 and clicks[3] == seq)
 assert(selected == "App 1", "directional navigation changed")
 busy = true
 tap(icons["App 5"]) step()
@@ -204,6 +213,7 @@ apps[1].label = "App A"
 refresh()
 step(3) probe()
 assert(page.revision ~= old.revision and labels["App A"] and #launches == 0, "renamed tile accepted a stale tap")
+assert(#clicks == 3, "tap survived a rename or a competing overlay")
 apps[1].label = "App 1"
 refresh()
 step(2) probe()
@@ -247,7 +257,11 @@ send("tab_left") step(3) probe()
 assert(labels["App 1"] and not labels["App 10"], "previous page")
 send("tab_right") step(3) probe()
 
+local count = #clicks
+send("tab_right") step()
+assert(#clicks == count, "swiped past the last page")
 tap(labels["App 12"]) step()
+assert(#clicks == count + 1 and clicks[#clicks] == seq, "missing script launch feedback")
 assert(not page.open and surface == 35 and watched and #launches == 0, "launch before screen restoration")
 step(5)
 assert(#launches == 1 and launches[1] == 112 and not watched, "script handover failed")
@@ -259,7 +273,9 @@ local before = checks
 step(40) probe()
 assert(checks - before <= 4 and loads == 1, "idle folder repeatedly probed or reloaded the atlas")
 if not icons["App 5"] then send("tab_left") step(3) probe() end
+count = #clicks
 tap(icons["App 5"]) step()
+assert(#clicks == count + 1 and clicks[#clicks] == seq, "missing native launch feedback")
 assert(not page.open and surface == 35 and #launches == 2 and launches[2] == 105, "native launch")
 step(5)
 assert(#launches == 2 and not watched, "duplicate launch or stuck Select")
@@ -269,6 +285,7 @@ tap(joins["App 7"]) step(6)
 reported = nil
 assert(#launches == 3 and launches[3] == 107 and not watched, "tap between icon and its label missed")
 open()
+count = #clicks
 atlas, canLoad = false, false
 tap(icons["App 7"]) step(4) probe()
 assert(page.back_only and not selected and #launches == 3, "activated a tile without its label")
@@ -280,7 +297,9 @@ assert(loads == 3 and not page.back_only and selected, "folder did not recover w
 atlas, canLoad = false, false
 step(44) probe()
 assert(page.back_only)
+assert(#clicks == count, "texture loss must not click")
 send("back") step(5)
+assert(#clicks == count + 1 and clicks[#clicks] == seq)
 assert(not page.open and not watched and #launches == 3, "unavailable texture trapped Back")
 local idle = checks
 step(52)

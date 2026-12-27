@@ -5,11 +5,13 @@ local function exercise(scenario)
     local target, hand, clock = 35, "phone", 0
     local batches = 0
     local held, ack, unload, pendingSelect, pressed
-    local moves = {}
+    local moves, confirmed = {}, {}
     local underlay = scenario == "underlay"
     local function emit(name, value)
         if name == "ifruit:page_v1" then
-            if value.scroll_seq then table.insert(moves, value) else ack = value end
+            if value.scroll_seq then table.insert(moves, value)
+            elseif value.action_seq then table.insert(confirmed, value)
+            else ack = value end
         end
         if name == "drug_cmd" then table.insert(actions, value) end
         if name == "drug_gfx" and string.sub(value, 1, 6) == "B 321 " then batches += 1 end
@@ -170,6 +172,8 @@ local function exercise(scenario)
     -- A new highlight within one viewport still changes what Select does.
     local initial = ack
     send("down")
+    assert(initial.action_receipts and #confirmed == 1 and confirmed[1].action_seq == seq,
+        "TRAP should confirm the move before its redraw")
     frame(20)
     queue("accept",nil,nil,initial) frame()
     assert(#actions == 0 and selected() == 2, "old Select followed a new highlight")
@@ -216,12 +220,17 @@ local function exercise(scenario)
     send("tab_left")
     sync()
     assert(currentPage() == 1)
+    local count = #confirmed
     tap(10,153) tap(237,157) tap(48,83) tap(85,198) tap(36,404)
+    assert(#confirmed == count, "a gap or header is not an action")
     tap(34,157) expect("o|deal")
+    assert(#confirmed == count + 1 and confirmed[#confirmed].action_seq == seq)
+    count = #confirmed
     sync()
     state("O|Joe|All set|Delivery|50|0|1")
     tap(40,157) assert(#actions == 0, "stale order layout")
     sync()
+    assert(#confirmed == count, "a refresh with a stale tap must be silent")
     tap(40,157) tap(50,270) expect("o|yes")
     sync()
     queue("tap",42,270) state("O|New|Replacement|Other|50|0|1") frame()
@@ -232,7 +241,10 @@ local function exercise(scenario)
     sync() tap(80,65)
     sync() tap(214,168) expect("o|sell|1") -- off switch
     sync() tap(40,400) send("tab_right")
-    sync() tap(100,145) send("accept") -- disabled
+    sync()
+    count = #confirmed
+    tap(100,145) send("accept") -- disabled
+    assert(#confirmed == count, "disabled row or Select clicked")
     tap(130,170) expect("p|place")
     sync() tap(166,60)
     sync() tap(71,169)
@@ -274,7 +286,9 @@ local function exercise(scenario)
     emit("drug_lists","c")
     sync()
     local late = ack
+    count = #confirmed
     send("back")
+    assert(#confirmed == count + 1 and confirmed[#confirmed].action_seq == seq)
     assert(target == 35 and not held and not ack.open)
     state("O|Joe|All set|Delivery|50|0|1")
     queue("accept",nil,nil,late) frame(8)

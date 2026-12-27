@@ -23,7 +23,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         "-- ---- Drawing ----",
         r#"inbox.ifruit = (function()
 	local ok, phone = pcall(function()
-		return require("ifruit_phone").bind("vicehustling_trap", {swipe_pages = true, swipe_rows = true})
+		return require("ifruit_phone").bind("vicehustling_trap", {swipe_pages = true, swipe_rows = true, action_receipts = true})
 	end)
 	if not ok or type(phone) ~= "table" or type(phone.step) ~= "function"
 		or type(phone.close) ~= "function" then return nil end
@@ -111,7 +111,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
 		-- Select follows the highlight even within the same viewport.
 		-- Wait for the last batch before accepting a new selection.
 		allowed.accept, allowed.scroll = ready, ready and rows > 0
-		local key, index = phone.step(rt, t.shown, current, t.paint ~= current, allowed, ready and hit or nil)
+		local key, index, _, confirm = phone.step(rt, t.shown, current, t.paint ~= current, allowed, ready and hit or nil)
 		-- Keep the redraw budget through the page change that closes this session.
 		if key or (phone.recent_probe and phone.recent_probe()) then t.smallUntil = tick + 12 end
 		if not key then
@@ -133,7 +133,9 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
 			end
 			return
 		elseif key == "up" or key == "down" then
+			local previous = sel
 			sel = (sel + (key == "up" and -2 or 0)) % math.max(1, rows) + 1
+			if confirm and sel ~= previous then confirm() end
 			return
 		elseif key == "accept" then
 			local i = index or sel
@@ -144,6 +146,9 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
 			local delta = (key == "left" or key == "tab_left") and -1 or 1
 			page, sel, dirty = index or (page - 1 + delta) % #PAGES + 1, 1, true
 		end
+		-- This page may disappear before its last graphics batch. Confirm
+		-- the dispatched action while the old revision is still live.
+		if confirm then confirm() end
 		t.release()
 	end
 	return t

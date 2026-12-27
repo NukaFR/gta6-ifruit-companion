@@ -217,6 +217,8 @@ Incoming calls take priority. If the request is still open after the call, you c
 
 Android plays short local effects for navigation, messages, ringing and hanging up. Leave the companion open to hear alerts with iFruit stowed. Use media volume to adjust them or turn off **Phone sounds** in **Setup** and tap **Save and connect**. Vibration has its own switch. Silent and vibrate modes also mute the sounds.
 
+In **Apps**, ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes, listen for a click when the menu accepts a tap and a tick when a swipe changes the selection. Tapping an empty area or swiping past the end of a list stays silent. A click confirms the button press. Check the app for the result of a booking or delivery.
+
 PengVIn recognises selected game phone sounds and standard VISE PhoneComms alerts on supported versions. A game ringtone with a matching phone state can also show **iFruit · Ringing…** on standby for up to ten seconds. Check the game for caller details. Dismissing the preview leaves the call alone.
 
 When a PhoneComms call connects or is declined, the Android ringtone stops even if a text chime is still playing. ViceHustling’s standard game ringtone also stops when the mod releases it. This requires both the updated companion mod and Android app.

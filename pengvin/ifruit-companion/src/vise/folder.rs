@@ -44,7 +44,7 @@ local function phone_detach()"#,
     edit(
         &mut s,
         "local function phone_detach()",
-        r#"local gestures = {swipe_pages = false}
+        r#"local gestures = {swipe_pages = false, poll_receipts = true}
 local bound, handset = pcall(function() return require("ifruit_phone").bind("folder", gestures) end)
 if not bound then handset = { poll = function() end, close = function() end } end
 local content = 0
@@ -195,7 +195,7 @@ local function read_handset(sig, pressed)
     for _, down in sig do
         if down then release_handset() return end
     end
-    local action = handset.poll(phone.rt, drawn, not atlasReady)
+    local action, confirm = handset.poll(phone.rt, drawn, not atlasReady)
     if action == nil then return end
     -- The HUD getter can keep reporting the saved stock ID until
     -- this phone first reports the folder's own render target.
@@ -214,7 +214,7 @@ local function read_handset(sig, pressed)
                 -- Change only the visible page. Never set ACT_ACCEPT.
                 local column = (state.sel - 1) % PAGE_SIZE
                 state.sel = math.min(#apps, (number - 1) * PAGE_SIZE + column + 1)
-                return
+                return confirm
             end
         end
         local hit = nil
@@ -232,16 +232,18 @@ local function read_handset(sig, pressed)
         if hit then
             state.sel = hit
             pressed[ACT_ACCEPT] = true
+            return confirm
         end
     elseif action.kind == "tab_left" or action.kind == "tab_right" then
         local delta = if action.kind == "tab_left" then -1 else 1
         local page = (state.sel - 1) // PAGE_SIZE + delta
         if page >= 0 and page * PAGE_SIZE < #apps then
             state.sel = math.min(#apps, state.sel + delta * PAGE_SIZE)
+            return confirm
         end
     else
         local key = remote_keys[action.kind]
-        if key ~= nil then pressed[key] = true end
+        if key ~= nil then pressed[key] = true return confirm end
     end
 end
 
@@ -250,7 +252,34 @@ local function step_handover()"#,
     edit(
         &mut s,
         "            held = sig\n\n            for _, dir in { DIR_UP, DIR_DOWN, DIR_LEFT, DIR_RIGHT } do",
-        "            held = sig\n            if still_open then read_handset(sig, pressed) end\n\n            for _, dir in { DIR_UP, DIR_DOWN, DIR_LEFT, DIR_RIGHT } do",
+        "            held = sig\n            local previous, confirm = state.sel, nil\n            if still_open then confirm = read_handset(sig, pressed) end\n\n            for _, dir in { DIR_UP, DIR_DOWN, DIR_LEFT, DIR_RIGHT } do",
+    )?;
+    // Recheck the actual launch guard, including controller Select on a
+    // locked tile. A close releases the page before a later redraw can play.
+    edit(
+        &mut s,
+        "local function launch_selected()",
+        "local function launch_selected(confirm)",
+    )?;
+    let guard = "if target == nil or target.locked then\n        return\n    end";
+    edit(
+        &mut s,
+        guard,
+        &format!("{guard}\n    if confirm then confirm() end"),
+    )?;
+    edit(
+        &mut s,
+        r#"                launch_selected()
+            elseif pressed[ACT_BACK] then
+                close_folder()
+            end"#,
+        r#"                launch_selected(confirm)
+            elseif pressed[ACT_BACK] then
+                if confirm then confirm() end
+                close_folder()
+            elseif confirm and state.sel ~= previous then
+                confirm()
+            end"#,
     )?;
     Some(s)
 }
