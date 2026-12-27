@@ -76,6 +76,75 @@ class RendererUpdates(unittest.TestCase):
     def view_patch(self, before="original", after="adjusted"):
         self.view.write_text(f"--- a/camera.rs\n+++ b/camera.rs\n@@ -1 +1 @@\n-{before}\n+{after}\n")
 
+    def test_post_paint_requires_a_complete_module_move(self):
+        src = self.stock / "source"
+        gpu = src / "crates/pengvin-gpu/src"
+        vk = src / "crates/pengvin-vk/src"
+        gpu.mkdir(parents=True)
+        vk.mkdir(parents=True)
+        original = (Path(renderer.__file__).parent / renderer.POST_PAINT).read_bytes()
+        (vk / "screens.rs").touch()
+        self.assertEqual(renderer.post_paint_patch(src, original), original)
+        (gpu / "screens.rs").touch()
+        (vk / "texture_layers.rs").touch()
+        self.assertEqual(renderer.post_paint_patch(src, original), original)
+        (gpu / "screens.rs").unlink()
+        moved = renderer.post_paint_patch(src, original)
+        self.assertIn(b"crates/pengvin-vk/src/texture_layers.rs", moved)
+        self.assertIn(b"crates/pengvin-vk/src/screens.rs", moved)
+        self.assertIn(b"+pub fn deliver_frame(", moved)
+        self.assertIn(b"+    pub fn count(", moved)
+        self.assertNotIn(b"pengvin_gpu::screens::", moved)
+        self.assertNotIn(b"pengvin_gpu::d3d12x::texture_layers::", moved)
+
+    def test_split_renderer_applies_once_and_keeps_the_packaged_patch_intact(self):
+        src = self.stock / "source"
+        vk = src / "crates/pengvin-vk/src"
+        vk.mkdir(parents=True)
+        screens = vk / "screens.rs"
+        layers = vk / "texture_layers.rs"
+        screens.write_text("original\n")
+        layers.write_text("pub fn count() {}\n")
+        (src / "runtime.rs").write_text("use pengvin_vk::screens::Paint;\n")
+        self.post.write_text("""--- a/crates/pengvin-gpu/src/screens.rs
++++ b/crates/pengvin-gpu/src/screens.rs
+@@ -1 +1 @@
+-original
++pub(crate) fn deliver_frame() {}
+--- a/crates/pengvin-gpu/src/d3d12x/texture_layers.rs
++++ b/crates/pengvin-gpu/src/d3d12x/texture_layers.rs
+@@ -1 +1 @@
+-pub(crate) fn count() {}
++pub(crate) fn count(record: bool) {}
+--- a/runtime.rs
++++ b/runtime.rs
+@@ -1 +1,2 @@
+ use pengvin_gpu::screens::Paint;
++use pengvin_gpu::d3d12x::texture_layers::PhoneLayer;
+""")
+        self.view_patch()
+        files = renderer.patch_files(self.mod)
+        patches = renderer.needed_patches(src, files)
+        self.assertEqual(len(patches), 3)
+        self.assertEqual(files[renderer.POST_PAINT], self.post.read_bytes())
+        subprocess.run(["git", "apply"], input=b"\n".join(patches), cwd=src, check=True)
+        self.assertEqual(screens.read_text(), "pub fn deliver_frame() {}\n")
+        self.assertEqual(layers.read_text(), "pub fn count(record: bool) {}\n")
+        self.assertIn("use pengvin_vk::texture_layers::PhoneLayer;", (src / "runtime.rs").read_text())
+        self.assertEqual(renderer.needed_patches(src, files), [])
+
+    def test_manual_apply_uses_adjacent_patches_and_skips_incompatible_optional(self):
+        src = self.stock / "source"
+        self.post_patch(before="incompatible")
+        self.view_patch()
+        script = self.mod / "renderer.py"
+        script.write_bytes(Path(renderer.__file__).read_bytes())
+        for _ in range(2):
+            subprocess.run([sys.executable, script, "apply"], cwd=src, check=True)
+        self.assertEqual((src / "list.rs").read_text(), "patched\n")
+        self.assertEqual((src / "screens.rs").read_text(), "before\n")
+        self.assertEqual((src / "camera.rs").read_text(), "adjusted\n")
+
     def test_phone_view_and_post_paint_are_independent(self):
         self.view_patch()
         self.post_patch(before="incompatible")

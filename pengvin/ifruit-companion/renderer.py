@@ -63,6 +63,26 @@ def patch_files(mod):
     return files
 
 
+def post_paint_patch(source, data):
+    # PengVIn d99fc845 moved both modules across the GPU/Vulkan crate
+    # boundary. Keep one patch and probe the resulting bytes as usual.
+    gpu = source / "crates/pengvin-gpu/src"
+    vk = source / "crates/pengvin-vk/src"
+    if ((gpu / "screens.rs").exists() or (gpu / "d3d12x/texture_layers.rs").exists()
+            or not (vk / "screens.rs").is_file() or not (vk / "texture_layers.rs").is_file()):
+        return data
+    for old, new in (
+        (b"crates/pengvin-gpu/src/screens.rs", b"crates/pengvin-vk/src/screens.rs"),
+        (b"crates/pengvin-gpu/src/d3d12x/texture_layers.rs", b"crates/pengvin-vk/src/texture_layers.rs"),
+        (b"pengvin_gpu::screens::", b"pengvin_vk::screens::"),
+        (b"pengvin_gpu::d3d12x::texture_layers::", b"pengvin_vk::texture_layers::"),
+        (b"pub(crate) fn count(", b"pub fn count("),
+        (b"pub(crate) fn deliver_frame(", b"pub fn deliver_frame("),
+    ):
+        data = data.replace(old, new)
+    return data
+
+
 def needed_patches(source, files):
     def applies(data, *flags):
         return subprocess.run(["git", "apply", "--check", *flags], input=data,
@@ -72,6 +92,8 @@ def needed_patches(source, files):
         raise FileNotFoundError(f"Missing renderer patch {PATCH}")
     patches = []
     for name, data in files.items():
+        if name == POST_PAINT:
+            data = post_paint_patch(source, data)
         if applies(data, "--reverse"):
             print(f"This renderer already includes {name}.")
         # Each optional patch must work on stock and alongside the patches
@@ -295,11 +317,18 @@ def terminate(signum, _frame):
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, terminate)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["install", "uninstall", "sync"])
+    parser.add_argument("action", choices=["install", "uninstall", "sync", "apply"])
     action = parser.parse_args().action
     data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
     root = (data / "PengVIn").resolve()
-    if action == "sync":
+    if action == "apply":
+        source = Path.cwd()
+        if not (source / "apps/pengvin/Cargo.toml").is_file():
+            parser.error("Run apply from the root of a separate PengVIn source checkout")
+        patches = needed_patches(source, patch_files(Path(__file__).resolve().parent))
+        if patches:
+            run("git", "apply", input=b"\n".join(patches), cwd=source)
+    elif action == "sync":
         sync(root)
     else:
         configure(root, action == "install")

@@ -203,13 +203,19 @@ Stopping the service cancels its private compiler group and removes the temporar
 
 ### Manual builds
 
-For a custom layout or a system without systemd, use a separate checkout matching your installed PengVIn. The page patch supports 0.3.1 (`2aba0df3a036`) and 0.3.2 (`e83ca8f484ed`). The post-paint patch targets 0.3.3 main (`868b0c824a88`). All three patches also apply together on `96397a9f6cb8` and `2a07e65b9b35`. Earlier 0.3.2 builds such as `d3d6687c` support only the page patch. Run these commands from that checkout with the path to the extracted mod package.
+For a custom layout or a system without systemd, use a separate checkout matching your installed PengVIn. Run the helper from the root of that checkout with the path to the extracted mod package. The `apply` command edits this checkout in place. It skips patches already present and reports incompatible optional features. It leaves the launcher and systemd settings alone.
+
+The helper detects whether PengVIn keeps its screen and texture code in `pengvin-gpu` or `pengvin-vk`. Keep `renderer.py` and all three patches together. Applying the original post-paint patch directly will miss the newer layout.
+
+| PengVIn revisions checked | Compatible patches |
+| --- | --- |
+| `2aba0df3a036`, `e83ca8f484ed`, `d3d6687c` | Page capture only |
+| `96397a9f6cb8`, `2a07e65b9b35`, `868b0c824a88` | Page capture, post-paint and phone view |
+| `d99fc845`, `7ccc42a5`, `921253f5386f` | All three with the Vulkan modules in `pengvin-vk` |
 
 ```sh
 mod=/path/to/ifruit-companion
-for patch in "$mod/pengvin-0.3.1-phone.patch" "$mod/pengvin-post-paint.patch" "$mod/pengvin-phone-view.patch"; do
-    git apply --check "$patch" && git apply "$patch"
-done
+python3 "$mod/renderer.py" apply
 cargo build --locked --profile quick -p pengvin
 target/quick/pengvin run
 ```
