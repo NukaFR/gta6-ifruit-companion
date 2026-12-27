@@ -463,6 +463,24 @@ mod tests {
             all.iter()
                 .all(|(path, _)| *path != "lib/list_menu_helpers.luau")
         );
+        // The replays below isolate individual handlers. Also compile the
+        // assembled app, including the caller that connects those handlers.
+        if let Some(compiler) = std::env::var_os("IFRUIT_LUAU_COMPILE") {
+            let script = stage.join("check-adapter.luau");
+            for (path, source) in &all {
+                fs::write(&script, source).unwrap();
+                let result = std::process::Command::new(&compiler)
+                    .arg(&script)
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "{path}: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
+            fs::remove_file(script).unwrap();
+        }
         if let Some(luau) = std::env::var_os("IFRUIT_LUAU") {
             let adapted = |name| {
                 all.iter()
@@ -501,6 +519,12 @@ mod tests {
                         .unwrap();
                     &source[start..end]
                 }),
+            );
+            replay(
+                "test-contractor-lists.luau",
+                include_str!("../../tests/contractor-lists.luau")
+                    .replace("-- INSERT LIST", adapted("lib/ifruit_contractor_list.luau"))
+                    .replace("-- INSERT CAR", adapted("lib/contractor_carlist.luau")),
             );
             replay(
                 "test-screen.luau",

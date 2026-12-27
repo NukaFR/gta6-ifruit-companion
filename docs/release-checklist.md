@@ -2,6 +2,11 @@
 
 The packaging script prints unchecked items as reminders. Check them off after verification.
 
+## VISE 1.1.0 compatibility
+
+- [ ] Check the packaged VISE build for a consistent native C++ layout before recommending it for mixed phone mods. The original bridge allocated 872 bytes for a 912-byte `ModShopRegistry`. Compiling the bridge and core with `PENGVIN_NATIVE` fixed the mismatch in a local build.
+- [ ] Repeat cold starts and normal window closes with ViceGarage, Boats, Pictures and The Contractor, both with and without the experimental ViceNet adapter. Use copied saves. One run stalled during loading without ViceNet. A repeat reached gameplay, and a run with synthetic ViceNet chats exited with status 0.
+
 ## Follow-ups for the release after v0.6.0
 
 From [gw1337’s review of PengVIn community PR #232](https://git.gtahub.st/pengvin-community/pengvin-community-mods/pulls/232#issuecomment-1217364). These checks cover the development tree and a local PengVIn package.

@@ -13,7 +13,7 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 
 When the Android app shows **Tap to wake**, paired users can see temporary previews from VISE PhoneComms. It listens for public `vise.phone.notify` events and incoming `vise.phone.call_started` events. Silent SMS events alone do not create a preview. The latest notice replaces the previous one. A notice expires after four seconds. Incoming call alerts clear on a matching end event or after ten seconds. Tapping a preview dismisses it only on Android.
 
-The Contractor mirrors job texts once the game accepts the card or tip. Real Garages VI mirrors Marv’s new messages when the game accepts the bubble or its fallback. Only the SMS bubble triggers a message sound. Restoring a conversation leaves previous messages silent and preserves their read status. General help tips stay in the game.
+The Contractor sends a preview and one message sound when the game displays a job text as a card or queued tip. Dropped texts and ordinary help tips stay silent. Real Garages VI mirrors Marv’s new messages when the game accepts the bubble or its fallback. For Marv, only the SMS bubble triggers a message sound. Restoring a conversation leaves previous messages silent and preserves their read status. General help tips stay in the game.
 
 Android also shows messages beside the live phone picture or in the controls handle. Opening or stowing iFruit keeps the original expiry time. Other [VISE](VISE.md#standby-previews) and [native mods](sdk/README.md#standby-previews) can send their own previews. These previews add no sound or controls.
 
@@ -72,6 +72,8 @@ Apps, TRAP and multi-tab ViceGarage lists use [page swipes](VISE.md#swiping-betw
 
 If reloading a VISE script removes the shared UI Kit texture, the supported Apps folder tries to restore its labels and background. A tap that encounters the missing texture is discarded. Back stays available while the folder retries. Once the labels return, tap again.
 
+ViceGarage and The Contractor confirm navigation sounds as they handle a press. Blank areas, blocked Contractor rows and gestures that leave the selection unchanged stay silent. In ViceGarage, a click on a setting means the menu sent the request to the provider. The resulting value still comes from the mod.
+
 In ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes, a vertical swipe moves up to five rows on release and stops at the ends of the list. Slide back to your starting point to cancel. Wait for the new highlight before using Select. [Menus with row swipes](VISE.md#scrolling-a-list) require the current `route_id` for input.
 
 When status reports `scoped_input`, copy its numeric `route_id` into every button, sequence and touch request over HTTP or WebSocket. Keep the original ID for the entire gesture, including release or cancellation. Discard pending gestures when the ID changes. A stale request returns `stale_route`. A late cancellation succeeds without affecting the new screen. Managed apps require the ID even on older hosts. Other menus still accept clients that omit the ID, with less protection against delayed requests.
@@ -86,7 +88,7 @@ In The Contractor’s Controls menu, `key_capture` together with `back_only` mea
 
 On title 1.0.2.1, remote wake checks the active phone binding and game permissions. It works on foot and in the driver's seat. Pause menus, loading, conflicting scripted input and unreadable controls block wake. If a game update changes the control layout, open the handset in-game until the new layout is supported.
 
-The built-in VISE adapters recognize the exact scripts from VISE 0.9.7-pengvin.12 and 0.9.10, ViceGarage 0.4.5-pengvin.2, ViceGarage Boats 0.1.4-pengvin.2, ViceGarage Pics 0.3.2-pengvin.1, The Contractor 2.0.0-beta.9.1-pengvin.4 and Help Me 1.1.0-pengvin.1. The garage add-ons share one menu. Boat Hoes also has its own delivery tile. Help Me keeps native touch and receives a Back notification to release its 911 screen.
+The built-in VISE adapters recognize the exact scripts from VISE 0.9.7-pengvin.12, 0.9.10 and 1.1.0, ViceGarage 0.4.5-pengvin.2, ViceGarage Boats 0.1.4-pengvin.2, ViceGarage Pics 0.3.2-pengvin.1, The Contractor 2.0.0-beta.9.1-pengvin.4 and Help Me 1.1.0-pengvin.1. The garage add-ons share one menu. Boat Hoes also has its own delivery tile. Help Me keeps native touch and receives a Back notification to release its 911 screen.
 
 The same version checks apply to these additional menus.
 

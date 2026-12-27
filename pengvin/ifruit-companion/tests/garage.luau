@@ -2,7 +2,7 @@
 local function run(mode)
     local callbacks, reply, physical, display = {}, nil, nil, 35
     local launch, presses, lastPress = true, 0, nil
-    local moves = 0
+    local moves, clicks = 0, {}
     local function noop() end
     local function down(key) return physical == key end
     local vise = {
@@ -10,7 +10,11 @@ local function run(mode)
             on = function(event, f) callbacks[event] = f end,
             emit = function(event, value)
                 if event == "ifruit:page_v1" then
-                    if value.scroll_seq then moves += 1 else reply = value end
+                    if value.action_seq then
+                        assert(value.target == 321 and value.challenge == 91)
+                        assert(value.revision == reply.revision and value.app == reply.app)
+                        table.insert(clicks, value.action_seq)
+                    elseif value.scroll_seq then moves += 1 else reply = value end
                 end
                 if event == "vicegarage.app.press" then presses += 1 lastPress = value end
             end,
@@ -65,6 +69,10 @@ local function run(mode)
         dispatch({target=321, kind=kind, challenge=91, app=SELF,
                   revision=(prior or reply).revision, seq=seq, x=x or 0.4, y=y or 0.18, rows=delta})
     end
+    local function clicked()
+        assert(clicks[#clicks] == seq, "missing confirmation for action " .. seq)
+        assert(clicks[#clicks-1] ~= seq, "action confirmed twice")
+    end
     local function section()
         callbacks["vicegarage.app.section"]({v=1, mod=MOD, rows={{label="Item", select="pick"}}})
     end
@@ -114,19 +122,24 @@ local function run(mode)
             send("down")
             sync()
             assert(at[MOD] == 2)
+            clicked()
             send("adjust_left", nil, nil, 0.7, 0.18)
             sync()
             assert(presses == 1 and lastPress.row == 0 and lastPress.key == "left")
             assert(at[MOD] == 1 and not inside, "drag changed the wrong setting")
+            clicked()
+            local accepted = #clicks
             send("adjust_right", nil, nil, 0.5, 0.26) -- lot opens on tap only
             send("adjust_left", nil, nil, 0.5, 0.1) -- header
             sync()
             assert(presses == 1 and at[MOD] == 1 and not inside)
+            assert(#clicks == accepted, "missed drag clicked")
             send("down")
             sync()
             send("accept")
             sync()
             assert(inside and reply.swipe_values)
+            clicked()
             local old = reply
             send("down")
             sync()
@@ -138,18 +151,27 @@ local function run(mode)
             send("adjust_right", nil, nil, 0.5, 0.25)
             sync()
             assert(row == 1 and presses == 2 and lastPress.row == 1 and lastPress.key == "right")
+            clicked()
+            accepted = #clicks
             send("adjust_left", nil, nil, 0.5, 0.25)
             physical = "down"
             tick(.01)
             physical = nil
             sync()
             assert(presses == 2 and row == 2, "physical control lost priority")
+            assert(#clicks == accepted, "a physical step confirmed a remote drag")
             send("accept")
             sync()
             assert(asking and not reply.swipe_values)
+            clicked()
+            accepted = #clicks
             send("adjust_right", nil, nil, 0.5, 0.25)
             sync()
             assert(asking and not yes and presses == 2)
+            assert(#clicks == accepted)
+            send("down") -- already on No
+            sync()
+            assert(#clicks == accepted, "unchanged answer clicked")
             return
         end
         local single = reply
@@ -157,16 +179,19 @@ local function run(mode)
         sync()
         assert(presses == 1 and lastPress.row == 0 and lastPress.key == "right")
 
+        clicked() -- provider accepted a press without a new section
         -- A queued adjustment must not survive the arrival of another tab.
         send("left")
         add(other[1], 2)
         add(other[2], 3)
         sync()
         assert(reply.swipe_pages and reply.swipe_values and reply.revision ~= single.revision)
+        assert(#clicks == 1, "an unrelated provider update clicked")
         if mode == "mixed" then
             send("down")
             sync()
             assert(at[MOD] == 2)
+            clicked()
             send("adjust_left", nil, nil, 0.7, 0.18)
             sync()
             assert(tab == MOD and at[MOD] == 1 and presses == 2 and lastPress.key == "left")
@@ -198,6 +223,7 @@ local function run(mode)
         send("tab_left")
         sync()
         assert(tab == MOD and at[MOD] == 1 and not inside and presses == 1)
+        clicked()
 
         send("tab_right")
         physical = "down"
@@ -239,6 +265,7 @@ local function run(mode)
         send("back")
         sync()
         assert(inside and not asking and not reply.swipe_pages)
+        clicked()
         send("back")
         sync()
         assert(not inside and reply.swipe_pages)
@@ -289,6 +316,10 @@ local function run(mode)
         send("tap")
         tick(.01)
         assert(presses == 1, "fresh item tap")
+        clicked()
+        send("tap", nil, nil, .1, .95)
+        tick(.01)
+        assert(#clicks == 1 and presses == 1, "blank space clicked")
         return
     elseif mode == "physical" then
         physical = "down"
@@ -308,6 +339,7 @@ local function run(mode)
         send("back")
     end
     tick(.01)
+    if mode == "physical" then assert(#clicks == 0) else clicked() end
     assert(not open and not reply.open and display == 35 and presses == 0, "restore phone on Back")
 end
 for _, mode in {"splash", "loading", "transition", "tabs", "values", "mixed", "physical", "lost"} do run(mode) end

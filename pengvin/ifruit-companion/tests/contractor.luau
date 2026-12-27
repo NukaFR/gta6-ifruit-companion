@@ -2,12 +2,15 @@
 local listener, page, draws, target = nil, nil, 0, 35
 -- PengVIn keeps reporting the phone's stock ID even when the host has
 -- observed the script attaching surface 321.
+local receipts = {}
 local reported = 35
 local fail_rect = false
 local vise = {
     events = {
         on = function(_, f) listener = f end,
-        emit = function(_, value) page = value end,
+        emit = function(_, value)
+            if value.action_seq then table.insert(receipts, value) else page = value end
+        end,
     },
     native = {call = function(_, signature, id)
         if signature == "h,i32->i32" then return reported end
@@ -117,6 +120,7 @@ end
 local function expect_row(y, row)
     local a = send("tap", y)
     assert(a and a.kind == "accept" and a.row == row, "wrong row " .. row)
+    assert(page.action_receipts and type(a.confirm) == "function", "tap must carry an exact receipt")
 end
 -- A complete list must reject actions that were in flight when
 -- another app replaced the display, including Back and navigation.
@@ -274,11 +278,12 @@ do
     arm()
     local cancel = send("back")
     assert(cancel and cancel.capture and not cancel.kind)
-    assert(KEYS.step(.01, cancel.capture) == "set" and not KEYS.busy() and writes == 0)
+    assert(KEYS.step(.01, cancel.capture, cancel.confirm) == "set" and not KEYS.busy() and writes == 0)
+    assert(#receipts == 1 and receipts[1].action_seq == seq, "cancel was not confirmed")
     assert(send("back") == nil and not page.open)
     local second = bind()
     assert(second > r and send("back", nil, r) == nil)
-    KEYS.step(.3, cancel.capture)
+    KEYS.step(.3, cancel.capture, cancel.confirm)
     assert(KEYS.busy(), "old capture token cancelled a new binding")
     reported = 322
     assert(send("back") == nil and KEYS.busy() and not page.open)
@@ -286,21 +291,22 @@ do
     arm()
     local other = send("back")
     held = 0x41
-    KEYS.step(.02, other.capture)
+    KEYS.step(.02, other.capture, other.confirm)
     assert(KEYS.busy() and send("back") == nil, "interrupted physical key")
     held = nil
-    assert(KEYS.step(.02, other.capture) == "set" and writes == 1)
+    assert(KEYS.step(.02, other.capture, other.confirm) == "set" and writes == 1)
     assert(KEYS.view(2).rows[2][2] == "A")
     bind()
     local again = send("back")
-    assert(KEYS.step(.01, again.capture) == "set" and writes == 1)
+    assert(KEYS.step(.01, again.capture, again.confirm) == "set" and writes == 1)
     assert(KEYS.view(2).rows[2][2] == "A")
     bind()
     KEYS.step(.3)
     local clearing = send("back")
     held = 0x08
-    assert(KEYS.step(.01, clearing.capture) == "set" and writes == 2)
+    assert(KEYS.step(.01, clearing.capture, clearing.confirm) == "set" and writes == 2)
     assert(KEYS.view(2).rows[2][2] == "NONE")
+    assert(#receipts == 2, "a physical binding must not confirm Back")
     print("Contractor capture cancellation, no writes, ownership and physical precedence passed")
 end
 
@@ -339,7 +345,8 @@ local back_revision = painting()
 for _, kind in {"accept", "tap", "down", "tab_right"} do
     assert(send(kind, 111) == nil, "partial list accepted " .. kind)
 end
-assert(send("back").kind == "back")
+local early = send("back")
+assert(early.kind == "back" and type(early.confirm) == "function")
 -- A Back sent in the last batch must not arrive on the completed list.
 seq += 1
 listener({target=321, kind="back", app="contractor", revision=back_revision,

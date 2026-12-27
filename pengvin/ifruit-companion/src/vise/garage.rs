@@ -35,7 +35,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
     edit(
         &mut s,
         "local function giveBack()",
-        r#"local gestures = {swipe_pages = false, swipe_rows = true}
+        r#"local gestures = {swipe_pages = false, swipe_rows = true, poll_receipts = true}
 local bound, handset = pcall(function() return require("ifruit_phone").bind(SELF, gestures) end)
 if not bound then handset = { poll = function() end, close = function() end } end
 local revision = 0
@@ -47,6 +47,15 @@ local function giveBack()
     handset.close()
     layout = nil"#,
     )?;
+    // A real press can leave the visible page unchanged while the provider
+    // processes the setting. Count only dispatch through the original helper.
+    edit(
+        &mut s,
+        "local function press(mod: string, i: number, key: string)",
+        "local dispatched = 0\nlocal function press(mod: string, i: number, key: string)",
+    )?;
+    let emit = r#"ev.emit("vicegarage.app.press", { v = V, mod = mod, row = i - 1, key = key })"#;
+    edit(&mut s, emit, &format!("{emit}\n    dispatched += 1"))?;
     // The plugin sends a fresh section when its rows or permissions change.
     for anchor in ["sections[p.mod] = p", "sections[p.mod] = nil"] {
         edit(&mut s, anchor, &format!("revision += 1\n    {anchor}"))?;
@@ -136,7 +145,7 @@ local function listPage(s: any, all: { any })"#,
         &mut s,
         "local function buttons()",
         r#"local keys = {"back", "accept", "up", "down", "left", "right", "tab_left", "tab_right"}
-local function remote(s, all, r)
+local function pollRemote(s, all, r)
     local waiting = layout == "splash" or layout == "loading"
     local current = if splashing() then "splash" elseif not s then "loading" else page()
     if not layout or (not waiting and layout ~= current) or surface < 0 or not phone
@@ -159,9 +168,11 @@ local function remote(s, all, r)
     -- On a list, the painted arrows take precedence over tab navigation.
     gestures.swipe_pages = not waiting and s ~= nil and r == nil and #all > 1
     gestures.swipe_values = not waiting and not asking and s ~= nil and "on_page"
-    local action = handset.poll(surface, layout, waiting)
+    return handset.poll(surface, layout, waiting)
+end
+local function resolve(action, s, all, r)
     if not action then return end
-    if waiting then return if action.kind == "back" then "back" else nil end
+    if not s then return if action.kind == "back" then "back" else nil end
     if action.kind == "scroll" then
         if asking then yes = action.rows < 0
         elseif r then row = math.clamp(row + action.rows, 1, math.max(1, #things(r)))
@@ -226,14 +237,27 @@ local function buttons()"#,
     edit(
         &mut s,
         r#"if Input.pressed("back") then close() end"#,
-        r#"if Input.pressed("back") or remote(nil, nil, nil) == "back" then close() end"#,
+        r#"local action, confirm = pollRemote(nil, nil, nil)
+        if Input.pressed("back") then close()
+        elseif action and action.kind == "back" then
+            if confirm then confirm() end
+            close()
+        end"#,
     )?;
     edit(
         &mut s,
         "    if not s then\n        if back then close() end",
-        r#"    local key = remote(s, all, r)
-    if key == "switched" then return end
-    if key == "back" then back = true
+        r#"    local action, confirm = pollRemote(s, all, r)
+    local priorTab, priorDispatch = tab, dispatched
+    local key = resolve(action, s, all, r)
+    if key == "switched" then
+        if confirm and tab ~= priorTab then confirm() end
+        return
+    end
+    if key == "back" then
+        -- Closing releases the page and invalidates its receipt.
+        if confirm then confirm() end
+        back = true
     elseif key == "accept" then accept = true
     elseif key == "left" or key == "right" then side = key
     elseif key == "up" then step = -1
@@ -245,7 +269,21 @@ local function buttons()"#,
         &mut s,
         "        if turn ~= 0 and #all > 1 then",
         r#"        if key == "tab_right" then turn = 1 elseif key == "tab_left" then turn = -1 end
-        if turn ~= 0 and #all > 1 then"#,
+        if turn ~= 0 and #all > 1 then
+            if confirm then confirm() end"#,
+    )?;
+    // Ignore misses, unchanged highlights and horizontal input on prompts.
+    // Row swipes have their own receipt and have already returned above.
+    edit(
+        &mut s,
+        "    end\nend\n\nlocal function start(dt: number)",
+        r#"    end
+    if key and key ~= "back" and confirm and (dispatched ~= priorDispatch or page() ~= layout) then
+        confirm()
+    end
+end
+
+local function start(dt: number)"#,
     )?;
     Some(s)
 }

@@ -53,6 +53,7 @@ end"#,
 		if read then action = value else phone_close() end
 	end
 	local cancel_capture = action and action.capture
+	local confirm_cancel = cancel_capture and action.confirm
 	if cancel_capture then action = nil end
 	local ok, event, row = pcall(ListMenu.update, action)"#,
             )?;
@@ -74,13 +75,14 @@ pub(super) fn capture(main: &mut String, mut keys: String) -> Option<String> {
         r#"function M.phone_capture()
     if cap and #cap.got == 0 then return cap end
 end
-function M.step(dt, cancel_capture)"#,
+function M.step(dt, cancel_capture, confirm_cancel)"#,
     )?;
     edit(
         &mut keys,
         "if not cap.armed then",
         r#"if cap == cancel_capture and #cap.got == 0 and #now == 0 and not clear then
         note, cap = { "NOTHING CHANGED.", false, s.row }, nil
+        if confirm_cancel then confirm_cancel() end
         return "set"
     end
     if not cap.armed then"#,
@@ -104,7 +106,7 @@ end"#,
     edit(
         &mut adapted,
         r#"local ks = KEYS.step(type(dt) == "number" and dt or 1 / 30)"#,
-        r#"local ks = KEYS.step(type(dt) == "number" and dt or 1 / 30, cancel_capture)
+        r#"local ks = KEYS.step(type(dt) == "number" and dt or 1 / 30, cancel_capture, confirm_cancel)
     if cancel_capture and ks == "set" then event, row = nil, nil end"#,
     )?;
     *main = adapted;
@@ -120,6 +122,7 @@ fn sms(s: &mut String) -> Option<()> {
         r#"local function phone_sms(body)
 	if type(vise.events) == "table" and type(vise.events.emit) == "function" then
 		pcall(vise.events.emit, "ifruit:notice_v1", {id="contractor", name=CONFIG.app_name, body=body})
+		pcall(vise.events.emit, "ifruit:sound_v1", {cue="message"})
 	end
 end
 local function sms(body, secs)"#,
@@ -158,7 +161,7 @@ fn screen(s: &mut String) -> Option<()> {
 local handset, controls = nil, nil
 function M.phone_bind(menu)
 	if not menu or type(menu.is_enabled) ~= "function" then return false end
-	local h = require("ifruit_phone").bind("contractor", {settle_home_back = true, swipe_rows = true})
+	local h = require("ifruit_phone").bind("contractor", {settle_home_back = true, swipe_rows = true, poll_receipts = true})
 	if type(h) ~= "table" or type(h.poll) ~= "function" or type(h.close) ~= "function" then return false end
 	handset, controls = h, menu
 	return true
@@ -319,13 +322,13 @@ function M.phone_action(menu, active, blocked)
 		-- Polling the finished layout changes the SDK revision, retiring
 		-- any Back still in flight. Never queue a press for a later page.
 		polling = true
-		local action = handset.poll(rt.id, "painting:" .. gen .. ":" .. token, true)
-		if action and action.kind == "back" then return {kind = "back"} end
+		local action, confirm = handset.poll(rt.id, "painting:" .. gen .. ":" .. token, true)
+		if action and action.kind == "back" then return {kind = "back", confirm = confirm} end
 		return
 	end
 	polling = true
 	local binding = shown.capture ~= nil
-	local a = handset.poll(rt.id, token, binding, binding)
+	local a, confirm = handset.poll(rt.id, token, binding, binding)
 	if a == nil then
 		-- The default renderer stops after the last group of opaque
 		-- rectangles. Repeat only the final rectangle on its own surface
@@ -347,7 +350,7 @@ function M.phone_action(menu, active, blocked)
 		return
 	end
 	if binding then
-		if a.kind == "back" and shown.sel == active.sel then return {capture=shown.capture} end
+		if a.kind == "back" and shown.sel == active.sel then return {capture=shown.capture, confirm = confirm} end
 		return
 	end
 	if a.kind == "tap" then
@@ -363,18 +366,18 @@ function M.phone_action(menu, active, blocked)
 			if x >= 6 and x < box[3] and y >= box[1] and y < box[2] and y < 366 and shown.rows[row] ~= nil then
 				local enabled = shown.rows[row][3]
 				if (painted ~= gen and not enabled) or (enabled and not box[4]) then return end
-				return {kind = "accept", row = row}
+				return {kind = "accept", row = row, confirm = confirm}
 			end
 		end
 	elseif a.kind == "up" or a.kind == "left" or a.kind == "tab_left" then
-		return {kind = "up"}
+		return {kind = "up", confirm = confirm}
 	elseif a.kind == "down" or a.kind == "right" or a.kind == "tab_right" then
-		return {kind = "down"}
+		return {kind = "down", confirm = confirm}
 	elseif a.kind == "back" then
-		return {kind = a.kind}
+		return {kind = a.kind, confirm = confirm}
 	elseif (a.kind == "accept" or a.kind == "scroll") and painted == gen
 		and shown.sel == active.sel and menu.highlighted() == active.sel then
-		return {kind = a.kind, rows = a.rows, scrolled = handset.scrolled}
+		return {kind = a.kind, rows = a.rows, scrolled = handset.scrolled, confirm = confirm}
 	end
 end"#,
     )?;
@@ -390,7 +393,8 @@ fn driving(s: &mut String) -> Option<()> {
     edit(
         s,
         r#"if hit("up", true) then"#,
-        r#"local remote = nil
+        r#"local before = highlight
+		local remote = nil
 		if action and not (down("up") or down("down") or down("yes") or down("no")) then
 			remote = action.kind
 			if remote == "scroll" then
@@ -412,13 +416,29 @@ fn driving(s: &mut String) -> Option<()> {
     edit(
         s,
         "if hit(\"yes\") then\n\t\t\tif enabled[row] == false then",
-        "if hit(\"yes\") or remote == \"accept\" then\n\t\t\tif enabled[row] == false then",
+        r#"if (remote == "up" or remote == "down") and before ~= highlight and action.confirm then
+			action.confirm()
+		end
+		if hit("yes") or remote == "accept" then
+			if enabled[row] == false then"#,
     )?;
     edit(
         s,
         r#"elseif hit("no") then"#,
         r#"elseif hit("no") or remote == "back" then"#,
     )?;
+    // The car list can also close in response to a real button. Only
+    // acknowledge the remote branch, after the enabled check and close.
+    for (event, kind) in [("picked", "accept"), ("back", "back")] {
+        let result = format!(r#"return "{event}", row"#);
+        edit(
+            s,
+            &result,
+            &format!(
+                "if remote == \"{kind}\" and action.confirm then action.confirm() end\n\t\t\t{result}"
+            ),
+        )?;
+    }
     edit(
         s,
         "function W.update()",
@@ -444,12 +464,13 @@ fn game_list(s: &mut String) -> Option<()> {
     edit(
         s,
         "function ListMenu.update(): (string?, number?)",
-        "ListMenu.ifruit_list_v1 = true\nfunction ListMenu.update(action: {kind: string, row: number?, rows: number?, scrolled: (() -> ())?}?): (string?, number?)",
+        "ListMenu.ifruit_list_v1 = true\nfunction ListMenu.update(action: {kind: string, row: number?, rows: number?, scrolled: (() -> ())?, confirm: (() -> ())?}?): (string?, number?)",
     )?;
     edit(
         s,
         "local pressed = presses()",
         r#"local pressed = presses()
+    local before = highlight
     local remote = action ~= nil and not (was_down[UP] or was_down[DOWN] or was_down[ACCEPT] or was_down[CANCEL])
     if remote and action then
         pressed[UP], pressed[DOWN] = action.kind == "up", action.kind == "down"
@@ -470,7 +491,12 @@ fn game_list(s: &mut String) -> Option<()> {
     edit(
         s,
         "if is_open and sync_in > 0 then",
-        "if remote and is_open then sync_in = 1 end\n    if is_open and sync_in > 0 then",
+        r#"if remote and action and action.confirm then
+        local moved = (pressed[UP] or pressed[DOWN]) and before ~= highlight
+        if moved or event == "picked" or event == "back" then action.confirm() end
+    end
+    if remote and is_open then sync_in = 1 end
+    if is_open and sync_in > 0 then"#,
     )?;
     Some(())
 }
