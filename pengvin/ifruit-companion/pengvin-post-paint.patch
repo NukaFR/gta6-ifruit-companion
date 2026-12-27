@@ -2252,7 +2252,7 @@ index 37788825..30c9f5cb 100644
 +    }
 +}
 diff --git i/crates/pengvin-runtime/src/phone/mod.rs w/crates/pengvin-runtime/src/phone/mod.rs
-index dee6422a..2e25252e 100644
+index dee6422a..ec2727b2 100644
 --- i/crates/pengvin-runtime/src/phone/mod.rs
 +++ w/crates/pengvin-runtime/src/phone/mod.rs
 @@ -22,7 +22,7 @@ mod pages;
@@ -2283,7 +2283,7 @@ index dee6422a..2e25252e 100644
      /// The phone is on its side or upright now, as the player holds it: its next picture is laid that
      /// way.
      fn rotated(&self, _landscape: bool) {}
-@@ -484,6 +496,122 @@ pub struct Doing {
+@@ -484,6 +496,130 @@ pub struct Doing {
      pub side: bool,
  }
 
@@ -2342,6 +2342,14 @@ index dee6422a..2e25252e 100644
 +/// Query with (ticket, action) = (0, 0). An action must echo the entire
 +/// ticket, including the app's registration and layout serial in the high bits.
 +pub(crate) extern "C" fn extra_on_screen(screen: u64, id: u32, stamp: u64, ticket: u64, action: u8) -> u64 {
++    // Reserved query on the existing extra-controls channel. It cannot
++    // enqueue input, invoke an app, or change the player's selection.
++    if action == u8::MAX && ticket == 0x4946_4e41_5600_0001 {
++        if screen == 0 || id == 0 || is_window(id) || ASKING.load(Ordering::Acquire) {
++            return 0;
++        }
++        return open_apps(|o| o.navigation(id, screen, stamp, Instant::now()));
++    }
 +    if screen == 0 && id == 0 && stamp == HOME_ROW && matches!(action, UP | DOWN) {
 +        // Even a rejected gesture is consumed. Never retry it as a title key.
 +        let seen = HOME_UP.load(Ordering::Acquire);
@@ -2406,7 +2414,19 @@ index dee6422a..2e25252e 100644
  pub fn doing() -> Doing {
      let side = turn::wanted();
      if is_open(SIDE_ID) {
-@@ -925,6 +1053,58 @@ pub(crate) fn deliver() {
+@@ -919,12 +1055,68 @@ pub(crate) fn deliver() {
+                     screen::darken(id);
+                 }
+             }
+-            News::Press { press, again } => {
+-                if !app.press(press, again) && press == BACK {
++            News::Press { press, again, polled } => {
++                let used = app.press(press, again);
++                if polled {
++                    open_apps(|o| o.note_press(id, press, used));
++                }
++                if !used && press == BACK {
+                     close(Why::Back);
                  }
              }
              News::Wheel(notches) => app.wheel(notches),
@@ -2465,7 +2485,7 @@ index dee6422a..2e25252e 100644
              News::Over => {
                  if let Some(landscape) = apps::opens(id, open_apps(|o| o.side())) {
                      app.rotated(landscape);
-@@ -936,6 +1116,7 @@ pub(crate) fn deliver() {
+@@ -936,6 +1128,7 @@ pub(crate) fn deliver() {
              }
              News::Rotate => {
                  if let Some(landscape) = apps::rotate(id) {
@@ -2473,7 +2493,7 @@ index dee6422a..2e25252e 100644
                      // It stays so once the app is closed.
                      open_apps(|o| o.hold(landscape));
                      app.rotated(landscape);
-@@ -1630,11 +1811,16 @@ fn upright(t: Title, home: Home, inputs: bool, free: bool, covered: bool) -> Res
+@@ -1630,11 +1823,16 @@ fn upright(t: Title, home: Home, inputs: bool, free: bool, covered: bool) -> Res
      } else {
          scroll::hide();
      }
@@ -2492,7 +2512,7 @@ index dee6422a..2e25252e 100644
      set_home_up(free);
      let to_open = TO_OPEN.swap(0, Ordering::AcqRel);
      if free && to_open != 0 {
-@@ -1648,6 +1834,17 @@ fn upright(t: Title, home: Home, inputs: bool, free: bool, covered: bool) -> Res
+@@ -1648,6 +1846,17 @@ fn upright(t: Title, home: Home, inputs: bool, free: bool, covered: bool) -> Res
              if land.is_some() {
                  arrange(t, home, land)?;
              }
@@ -2511,7 +2531,7 @@ index dee6422a..2e25252e 100644
      }
      Ok(())
 diff --git i/crates/pengvin-runtime/src/phone/open.rs w/crates/pengvin-runtime/src/phone/open.rs
-index deacb054..3c091cbe 100644
+index deacb054..dafd58c4 100644
 --- i/crates/pengvin-runtime/src/phone/open.rs
 +++ w/crates/pengvin-runtime/src/phone/open.rs
 @@ -52,6 +52,15 @@ pub enum Why {
@@ -2530,7 +2550,11 @@ index deacb054..3c091cbe 100644
  /// What an app is told.
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
  pub enum News {
-@@ -65,6 +74,19 @@ pub enum News {
+@@ -62,9 +71,23 @@ pub enum News {
+     Press {
+         press: u8,
+         again: bool,
++        polled: bool,
      },
      /// Wheel notches, up is positive.
      Wheel(i32),
@@ -2550,7 +2574,7 @@ index deacb054..3c091cbe 100644
      /// It is over the home, which it draws on itself.
      Over,
      /// The player turns the phone.
-@@ -108,12 +130,18 @@ struct Open {
+@@ -108,12 +131,19 @@ struct Open {
  #[derive(Debug, Default)]
  pub(super) struct Apps {
      open: Option<Open>,
@@ -2558,6 +2582,7 @@ index deacb054..3c091cbe 100644
 +    serial: u64,
 +    epoch: u64,
 +    layout: Option<(u64, usize)>,
++    navigation: Option<Navigation>,
      held: [Held; 3],
      /// What the last press was made on.
      source: Source,
@@ -2569,7 +2594,25 @@ index deacb054..3c091cbe 100644
      /// Whether the home's focus is still on its way to a tile.
      lands: bool,
      /// Whether the player has the phone on its side, and whether the upright home was up since the
-@@ -132,6 +160,7 @@ impl Apps {
+@@ -125,6 +155,17 @@ pub(super) struct Apps {
+     news: VecDeque<(u32, News)>,
+ }
+
++// A short-lived observation of the currently streamed app, never an
++// input request. Only a cue number leaves the renderer.
++#[derive(Debug)]
++struct Navigation {
++    id: u32,
++    screen: u64,
++    stamp: u64,
++    at: Instant,
++    cue: u64,
++}
++
+ impl Apps {
+     pub(super) fn source(&self) -> Source {
+         self.source
+@@ -132,6 +173,7 @@ impl Apps {
 
      /// The home screen or an app takes presses from now on: one that is down already is not its.
      pub(super) fn anew(&mut self) {
@@ -2577,7 +2620,7 @@ index deacb054..3c091cbe 100644
          for held in &mut self.held {
              held.stale = true;
              held.again = None;
-@@ -220,9 +249,169 @@ impl Apps {
+@@ -220,9 +262,205 @@ impl Apps {
          self.news.push_back((app, News::Opened));
      }
 
@@ -2592,6 +2635,7 @@ index deacb054..3c091cbe 100644
 +    pub(super) fn invalidate(&mut self, id: u32) {
 +        if self.app() == Some(id) {
 +            self.epoch = self.epoch.wrapping_add(1);
++            self.navigation = None;
 +            // Untagged presses also belong to the previous registration or orientation.
 +            self.advance_serial();
 +            self.layout = None;
@@ -2728,9 +2772,44 @@ index deacb054..3c091cbe 100644
 +        ticket
 +    }
 +
++    pub(super) fn navigation(&mut self, id: u32, screen: u64, stamp: u64, now: Instant) -> u64 {
++        let old = self.navigation.take();
++        let current = self.app() == Some(id) && self.screen() == Some(screen)
++            && stamp == self.layout.map_or(0, |_| self.serial);
++        if current {
++            self.navigation = Some(Navigation { id, screen, stamp, at: now, cue: 0 });
++        }
++        let Some(n) = old else { return 0 };
++        if n.id != id || n.screen != screen || now.saturating_duration_since(n.at) >= Duration::from_millis(350) {
++            return 0;
++        }
++        // A declined Back closes the app. Report it once to the departing
++        // observer, never to a replacement registration or a reopened app.
++        if !current {
++            return if self.open.is_none() && n.cue == 3 { 3 } else { 0 };
++        }
++        // Some apps consume arrows at list edges. Tagged pages must
++        // actually advance their layout before a movement can sound.
++        if (stamp == 0) != (n.stamp == 0) { return 0; }
++        if n.cue == 1 && stamp != 0 && stamp == n.stamp { return 0; }
++        n.cue
++    }
++
++    pub(super) fn note_press(&mut self, id: u32, press: u8, used: bool) {
++        let Some(n) = &mut self.navigation else { return };
++        if id != n.id { return; }
++        match press {
++            BACK => n.cue = 3,
++            ACCEPT if used => n.cue = 2,
++            UP | DOWN | LEFT | RIGHT if used => n.cue = 1,
++            _ => {}
++        }
++    }
++
      fn drop_presses(&mut self) {
 -        self.news
 -            .retain(|(_, n)| !matches!(n, News::Press { .. } | News::Wheel(_) | News::Rotate));
++        self.navigation = None;
 +        self.epoch = self.epoch.wrapping_add(1);
 +        self.advance_serial();
 +        self.layout = None;
@@ -2749,7 +2828,42 @@ index deacb054..3c091cbe 100644
      }
 
      /// Closes the open app; true when none has the screen after it. Presses it has not heard go
-@@ -460,3 +649,185 @@ impl Apps {
+@@ -231,7 +469,9 @@ impl Apps {
+         let Some(mut open) = self.open.take() else {
+             return false;
+         };
++        let departing = self.navigation.take().filter(|n| why == Why::Back && n.cue == 3);
+         self.drop_presses();
++        self.navigation = departing;
+         self.news.push_back((open.app, News::Closed(why)));
+         let Some(under) = open.under.take().filter(|_| why == Why::Back) else {
+             return true;
+@@ -310,6 +550,7 @@ impl Apps {
+                 told.push(News::Press {
+                     press,
+                     again: false,
++                    polled: true,
+                 });
+             }
+         }
+@@ -321,6 +562,7 @@ impl Apps {
+             told.push(News::Press {
+                 press: arrow,
+                 again: true,
++                polled: true,
+             });
+         }
+         for news in told {
+@@ -404,7 +646,7 @@ impl Apps {
+     pub(super) fn press(&mut self, press: u8) {
+         if let Some(app) = self.app() {
+             let again = false;
+-            self.tell(app, News::Press { press, again });
++            self.tell(app, News::Press { press, again, polled: false });
+         }
+     }
+
+@@ -460,3 +702,230 @@ impl Apps {
          }
      }
  }
@@ -2757,6 +2871,51 @@ index deacb054..3c091cbe 100644
 +#[cfg(test)]
 +mod stamp_tests {
 +    use super::*;
++
++    #[test]
++    fn navigation_only_reports_one_matching_local_dispatch() {
++        let mut a = Apps::default();
++        let now = Instant::now();
++        a.open(3, now);
++        a.next();
++        assert!(a.drawn(8, now));
++        assert_eq!(a.navigation(3, 8, 0, now), 0);
++        a.note_press(3, DOWN, false);
++        assert_eq!(a.navigation(3, 8, 0, now), 0);
++        a.note_press(3, DOWN, true);
++        assert_eq!(a.navigation(3, 8, 0, now), 1);
++        assert_eq!(a.navigation(3, 8, 0, now), 0);
++        a.note_press(3, ACCEPT, true);
++        assert_eq!(a.navigation(3, 8, 0, now), 2);
++        a.note_press(3, ACCEPT, true);
++        assert_eq!(a.navigation(3, 8, 0, now + Duration::from_secs(1)), 0);
++        a.navigation(3, 8, 0, now);
++        a.note_press(3, ACCEPT, true);
++        assert_eq!(a.navigation(3, 9, 0, now), 0);
++        assert_eq!(a.navigation(3, 8, 0, now), 0);
++        let stamp = a.tag(3, 1, 44);
++        a.navigation(3, 8, stamp, now);
++        a.note_press(3, RIGHT, true);
++        assert_eq!(a.navigation(3, 8, stamp, now), 0, "clamped");
++        a.note_press(3, LEFT, true);
++        let next = a.tag(3, 2, 44);
++        assert_eq!(a.navigation(3, 8, next, now), 1);
++        a.note_press(3, ACCEPT, true);
++        a.invalidate(3);
++        assert_eq!(a.navigation(3, 8, 0, now), 0);
++        a.note_press(3, BACK, false);
++        a.close(Why::Back);
++        assert_eq!(a.navigation(3, 8, 0, now), 3);
++        assert_eq!(a.navigation(3, 8, 0, now), 0);
++        a.open(3, now);
++        assert!(a.drawn(8, now));
++        a.navigation(3, 8, 0, now);
++        a.note_press(3, BACK, true);
++        a.close(Why::Away);
++        a.open(3, now);
++        assert!(a.drawn(8, now));
++        assert_eq!(a.navigation(3, 8, 0, now), 0);
++    }
 +
 +    #[test]
 +    fn extra_controls_require_the_exact_handler_and_visible_identity() {
@@ -3059,13 +3218,54 @@ index e9daae11..8c05764c 100644
      }
  }
 diff --git i/crates/pengvin-runtime/src/phone/tests.rs w/crates/pengvin-runtime/src/phone/tests.rs
-index 8a69c847..6c3081aa 100644
+index 8a69c847..840f67ce 100644
 --- i/crates/pengvin-runtime/src/phone/tests.rs
 +++ w/crates/pengvin-runtime/src/phone/tests.rs
-@@ -492,6 +492,65 @@ fn listing(name: &str, does: Does) -> Listing {
+@@ -492,6 +492,106 @@ fn listing(name: &str, does: Does) -> Listing {
      }
  }
 
++#[test]
++fn only_polled_navigation_reports_handled_phone_presses() {
++    struct Menu;
++    impl App for Menu {
++        fn opened(&self) {}
++        fn press(&self, key: u8, _: bool) -> bool { matches!(key, DOWN | ACCEPT) }
++    }
++    let _one = alone();
++    let id = add_app("menu", listing("Menu", Does::Opens), Arc::new(Menu)).unwrap();
++    let now = Instant::now();
++    open_apps(|o| {
++        assert!(o.open(id, now));
++        o.next();
++        assert!(o.drawn(7, now));
++    });
++    let read = || extra_on_screen(7, id, 0, 0x4946_4e41_5600_0001, u8::MAX);
++    assert_eq!(read(), 0);
++    assert!(press_on_screen(7, id, DOWN));
++    deliver();
++    assert_eq!(read(), 0, "legacy remote press");
++    assert!(press_untagged(7, id, ACCEPT));
++    deliver();
++    assert_eq!(read(), 0, "remote navigation must not echo");
++    for (source, key, cue) in [
++        (Source::Keys, UP, 0),
++        (Source::Pad, DOWN, 1),
++        (Source::Keys, ACCEPT, 2),
++        (Source::Keys, BACK, 3),
++    ] {
++        open_apps(|o| {
++            o.poll(source, 0, now, 0);
++            o.poll(source, key, now, 0);
++            o.poll(source, 0, now, 0);
++        });
++        deliver();
++        assert_eq!(read(), cue);
++        assert_eq!(read(), 0);
++    }
++    assert!(open_now().is_none());
++}
++
 +#[test]
 +fn extra_controls_follow_one_open_app_without_turning_the_home() {
 +    #[derive(Default)]
@@ -3128,7 +3328,7 @@ index 8a69c847..6c3081aa 100644
  /// The phone up with none, and then an app that has the focus.
  fn phone_with_late(does: Does) -> (Script, u32, Arc<Noted>) {
      let mut script = Script::new();
-@@ -532,3 +591,149 @@ fn an_app_can_be_removed_from_its_own_call() {
+@@ -532,3 +632,149 @@ fn an_app_can_be_removed_from_its_own_call() {
      script.tap(OURS);
      assert_eq!(removed.try_recv(), Ok(true));
  }

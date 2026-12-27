@@ -122,6 +122,8 @@ The texture reader checks for a single complete layer submitted to the observed 
 
 ### Registered app controls
 
+The latest post-paint helper and companion mod can play navigation sounds on Android when a keyboard or controller operates the visible registered app. The helper observes the app’s normal press result while the game has focus and Android is watching. It sends only a navigation cue. It adds no keyboard hook, replays no input and does not trigger touch vibration. Wheel, text, rotation and overlay events are outside this path. Older helpers keep their existing controls without this feedback.
+
 With the v5 post-paint helper, registered apps that own the displayed phone screen can also receive the following commands through their existing PengVIn callbacks. The Android controls sheet checks the `app_controls` bitmask in status. A missing or zero value means that no extra controls are available. An app can leave individual actions unused even when its SDK installs a callback.
 
 | Bit value | Single-button commands | App receives |

@@ -314,6 +314,68 @@ pub(super) struct Paint {
 }
 
 impl Paint {
+    // The previous picture may have been replaced by the press itself.
+    // Only accept a cue within one registered app, or Back on its exit.
+    // Older helpers reject this reserved query without invoking the app.
+    pub fn local_cue(
+        &self,
+        listening: &mut Option<Route>,
+        route: Route,
+        repainting: Option<Route>,
+        live: bool,
+    ) -> Option<crate::cues::Cue> {
+        use crate::cues::Cue;
+        const NAVIGATION: u64 = 0x4946_4e41_5600_0001;
+        let identity = |r| match r {
+            Route::Managed {
+                app,
+                screen,
+                landscape,
+                ..
+            } => Some((app, screen, landscape, 0)),
+            Route::Direct {
+                app,
+                screen,
+                landscape,
+                stamp,
+                ..
+            } => Some((app, screen, landscape, stamp)),
+            _ => None,
+        };
+        if !live {
+            *listening = None;
+            return None;
+        }
+        let last = listening.and_then(identity);
+        // A tagged layout can retire just before its replacement is painted.
+        // Leave the cue with the host (350 ms expiry) during that gap. A
+        // different owner, orientation, screen or overlay disarms it.
+        if route == Route::Protected
+            && let Some((app, screen, landscape, stamp)) = last
+            && stamp != 0
+            && repainting.and_then(identity) == Some((app, screen, landscape, 0))
+        {
+            return None;
+        }
+        let current = identity(route);
+        *listening = current.map(|_| route);
+        let leaving = route == Route::Native;
+        let (app, screen, landscape, stamp) = if leaving { last? } else { current? };
+        let code = self.extra.get()?(screen, app, stamp, NAVIGATION, u8::MAX);
+        let (old_app, old_screen, old_landscape, old_stamp) = last?;
+        if (app, screen, landscape) != (old_app, old_screen, old_landscape)
+            || (stamp == 0) != (old_stamp == 0)
+        {
+            return None;
+        }
+        match code {
+            1 if !leaving && (stamp == 0 || old_stamp != stamp) => Some(Cue::Move),
+            2 if !leaving => Some(Cue::Select),
+            3 => Some(Cue::Back),
+            _ => None,
+        }
+    }
+
     pub fn home_row(&self) -> Option<HomeRow> {
         self.extra.get().copied().map(HomeRow)
     }
@@ -761,6 +823,64 @@ mod tests {
         ] {
             assert!(!route.landscape(), "{route:?}");
         }
+    }
+
+    #[test]
+    fn registered_navigation_needs_continuous_focus_and_the_same_app() {
+        use crate::cues::Cue;
+        static RESULT: AtomicU64 = AtomicU64::new(1);
+        extern "C" fn read(screen: u64, app: u32, stamp: u64, ticket: u64, op: u8) -> u64 {
+            if (screen, app, stamp, ticket, op) == (7, 3, 4, 0x4946_4e41_5600_0001, u8::MAX) {
+                RESULT.load(Ordering::Relaxed)
+            } else {
+                0
+            }
+        }
+        let paint = Paint::default();
+        let page = |app, stamp| Route::Direct {
+            app,
+            screen: 7,
+            landscape: false,
+            stamp,
+            ticket: 0,
+        };
+        let app = page(3, 4);
+        let observed = |app| Route::Managed {
+            app,
+            screen: 7,
+            landscape: false,
+            ticket: 0,
+        };
+        let mut listening = None;
+        let mut hear = |route, gap, live| paint.local_cue(&mut listening, route, gap, live);
+        assert_eq!(hear(app, None, true), None);
+        paint.extra.set(read).unwrap();
+        assert_eq!(hear(page(3, 3), None, true), None);
+        assert_eq!(hear(Route::Protected, Some(observed(3)), true), None);
+        assert_eq!(hear(Route::Protected, Some(observed(3)), true), None);
+        assert_eq!(hear(app, None, true), Some(Cue::Move));
+        assert_eq!(hear(app, None, true), None);
+        assert_eq!(hear(page(3, 3), None, true), None);
+        assert_eq!(hear(Route::Protected, Some(observed(6)), true), None);
+        assert_eq!(hear(app, None, true), None);
+        RESULT.store(2, Ordering::Relaxed);
+        assert_eq!(hear(page(6, 4), None, true), None);
+        assert_eq!(hear(app, None, true), None);
+        assert_eq!(hear(Route::Protected, None, true), None);
+        assert_eq!(hear(app, None, true), None);
+        assert_eq!(hear(Route::Protected, Some(observed(3)), false), None);
+        assert_eq!(hear(app, None, true), None);
+        assert_eq!(hear(app, None, true), Some(Cue::Select));
+        assert_eq!(hear(Route::Native, None, true), None);
+        assert_eq!(hear(app, None, true), None);
+        RESULT.store(3, Ordering::Relaxed);
+        assert_eq!(hear(Route::Native, None, true), Some(Cue::Back));
+        assert_eq!(hear(Route::Native, None, true), None);
+        assert_eq!(hear(app, None, true), None);
+        assert_eq!(hear(Route::Layer, None, true), None);
+        RESULT.store(27, Ordering::Relaxed);
+        assert_eq!(hear(app, None, true), None);
+        assert_eq!(hear(app, None, true), None);
     }
 
     #[test]

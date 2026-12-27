@@ -459,13 +459,19 @@ impl Watches {
     }
 }
 
+struct RouteState {
+    previous: mirror::Route,
+    pending: Option<cues::Repaint>,
+    listening: Option<mirror::Route>,
+}
+
 struct Companion {
     audio: phone_audio::PhoneAudio,
     host: Host,
     bridge: Arc<Bridge>,
     capture: Capture,
     watch: Mutex<Option<Watches>>,
-    route: Mutex<(mirror::Route, Option<cues::Repaint>)>,
+    route: Mutex<RouteState>,
     camera_feed: Mutex<CameraFeed>,
     phone_view: phone_view::PhoneView,
     input: Mutex<InputQueue>,
@@ -876,7 +882,11 @@ impl NativeMod for Companion {
             audio: phone_audio::PhoneAudio::install(host),
             bridge,
             watch: Mutex::new(None),
-            route: Mutex::new((mirror::Route::Native, None)),
+            route: Mutex::new(RouteState {
+                previous: mirror::Route::Native,
+                pending: None,
+                listening: None,
+            }),
             camera_feed: Mutex::new(CameraFeed::new()),
             phone_view: phone_view::PhoneView::default(),
             input: Mutex::new(InputQueue::new(Instant::now())),
@@ -1338,7 +1348,11 @@ impl NativeMod for Companion {
         };
         let app = route != mirror::Route::Native;
         let mut state = self.route.lock().unwrap();
-        let (previous, pending) = &mut *state;
+        let RouteState {
+            previous,
+            pending,
+            listening,
+        } = &mut *state;
         let changed = *previous != route;
         // Keep only the cue while the same owner is repainting. Input and
         // video still switch to Protected immediately on the first frame.
@@ -1486,8 +1500,20 @@ impl NativeMod for Companion {
         if !focused {
             *pending = None;
         }
+        let repainting_app = gap
+            && layer == 0
+            && base == mirror::Route::Protected
+            && !self.bridge.vise_overlay.load(Ordering::Acquire);
+        let local_cue = self.capture.paint.local_cue(
+            listening,
+            route,
+            repainting_app.then_some(observed),
+            watching && focused && !call_only && !self.bridge.stow_active.load(Ordering::Acquire),
+        );
         if let Some((cue, socket)) = feedback {
             self.bridge.phone_sound_to(cue, socket);
+        } else if let Some(cue) = local_cue {
+            self.bridge.phone_sound(cue);
         }
         let mut call_cue = None;
         self.audio.drain(|cue| {
