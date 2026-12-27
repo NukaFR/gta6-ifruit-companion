@@ -3,7 +3,7 @@
 local function exercise(scenario)
     local listeners, text, held = {}, {}, {}
     local tick, ack, pressed, physicalAction
-    local confirmed, moved = {}, {}
+    local confirmed, moved, cues = {}, {}, {}
     local balance, transfers, target = 150000, 0, 35
     local db = { rt_garage_17 = "empty:empty:0:0" }
     local function yes() return true end
@@ -40,7 +40,13 @@ local function exercise(scenario)
             on=function(k,f) listeners[k] = f end,
             emit=function(k,v)
                 if k ~= "ifruit:page_v1" then return end
-                if v.action_seq then table.insert(confirmed,v.action_seq)
+                if v.navigation then
+                    assert(ack.open and ack.local_only and not ack.back_only and ack.action_receipts)
+                    assert(v.app == ack.app and v.target == ack.target and v.challenge == ack.challenge)
+                    assert(v.revision == ack.revision and not v.action_seq and not v.scroll_seq)
+                    assert(target == 321 and v.local_seq > #cues)
+                    table.insert(cues,v.navigation)
+                elseif v.action_seq then table.insert(confirmed,v.action_seq)
                 elseif v.scroll_seq then table.insert(moved,v.scroll_seq)
                 else ack = v end
             end,
@@ -83,6 +89,16 @@ local function exercise(scenario)
 -- INSERT SDK
     end
     local function require(name)
+        if name == "ifruit_phone" and scenario == "legacy" then
+            local module = sdk()
+            local bind = module.bind
+            module.bind = function(...)
+                local phone = bind(...)
+                phone.physical = nil
+                return phone
+            end
+            return module
+        end
         if name == "ifruit_phone" and scenario ~= "missing" then return sdk() end
         if name == "ui_kit_draw" then return draw end
         error("unavailable in replay: "..name)
@@ -138,14 +154,53 @@ local function exercise(scenario)
     assert(not ack)
     frame(10)
     assert(target == 321)
+    if scenario == "legacy" then
+        sync() queue("back") key(13) title("Details")
+        assert(not ack.open and #cues == 0)
+        send("back") title("Catalog")
+        assert(#confirmed == 1)
+        return
+    end
+    if scenario == "keys" then
+        sync()
+        local old = ack
+        queue("accept") key("DPAD_RIGHT")
+        assert(ack.local_only and table.concat(cues) == "move", "missing physical click")
+        queue("accept")
+        frame(2)
+        assert(ack.open and not ack.local_only)
+        queue("back",nil,nil,old) frame()
+        title("Catalog")
+        key(13) title("Details") expect(45,443,"Cavalcade XL")
+        -- The replay has no registration provider. An error in the footer
+        -- must not acknowledge a purchase or sound a second Select.
+        key(13) title("Details")
+        assert(#cues == 2 and transfers == 0)
+        key("B") title("Catalog")
+        key(38) key(38) -- second Up is clamped at the header
+        key("A") title("Filters")
+        assert(table.concat(cues,",") == "move,select,back,move,select", table.concat(cues,","))
+        assert(#confirmed == 0 and #moved == 0)
+        tap(180,filterY(6))
+        sync() queue("accept") key(65) expect(33,177,"A")
+        key(8) expect(33,177,"Name, make or model ID")
+        assert(#cues == 5, "typing or deleting text clicked")
+        key(39) key(27) title("Filters")
+        key(8) title("Catalog")
+        assert(#cues == 8 and cues[6] == "move" and cues[7] == "back" and cues[8] == "back")
+        key("B")
+        assert(target == 35 and not ack.open and #cues == 9 and cues[9] == "back")
+        assert(#confirmed == 1 and transfers == 0)
+        return
+    end
     if scenario == "restore" then
         tap(82,222) tap(105,1045) tap(197,611)
         title("Purchase")
         sync()
         queue("tap",170,738)
         target = 35
-        frame()
-        assert(transfers == 0 and not ack.open and target == 35)
+        key(38)
+        assert(#cues == 0 and transfers == 0 and not ack.open and target == 35)
         return
     end
     if scenario == "last" then
@@ -211,16 +266,16 @@ local function exercise(scenario)
         sync() queue("tap",289,filterY(10))
         held.CROSS = true
         frame()
-        assert(not ack.open and db.rt_price_percent == 110)
+        assert(ack.local_only and db.rt_price_percent == 110 and cues[1] == "select")
         probe()
-        assert(not ack.open, "held alias let the phone take over")
+        assert(ack.local_only and #cues == 1, "held alias repeated or let the phone take over")
         held.CROSS = nil
         frame()
         sync() queue("tap",289,filterY(10))
         physicalAction = 0x911CB09E
         frame()
         physicalAction = nil
-        assert(not ack.open and #confirmed == before+4 and db.rt_price_percent == 110)
+        assert(ack.local_only and cues[2] == "move" and #confirmed == before+4 and db.rt_price_percent == 110)
         send("adjust_left",289,filterY(10))
         sync() queue("scroll",nil,nil,nil,-1) frame()
         sync() queue("scroll",nil,nil,nil,1) frame()
@@ -354,5 +409,5 @@ local function exercise(scenario)
     assert(not ack.open and target == 35 and transfers == 1)
     assert(confirmed[#confirmed]==seq, "Back was not confirmed before close")
 end
-for _, scenario in {"missing", "restore", "attached", "underlay", "last"} do exercise(scenario) end
-print("Palmshift grid, search, payment gates, input priority, handoff and fallback passed")
+for _, scenario in {"missing", "keys", "legacy", "restore", "attached", "underlay", "last"} do exercise(scenario) end
+print("Palmshift grid, search, payment gates, input priority, physical cues, handoff and fallback passed")

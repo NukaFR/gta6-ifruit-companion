@@ -51,6 +51,7 @@ function API.bind(name, options)
     local repaint, restricted, paging, scrolling, adjusting = false, false, false, false, false
     local capturing, catalog = false, nil
     local localOnly, localSeq = false, 0
+    local physicalCue
     local function navigation(kind)
         if challenge == 0 or not actionReceipts or restricted then return end
         if kind ~= "move" and kind ~= "select" and kind ~= "back" then return end
@@ -99,6 +100,7 @@ function API.bind(name, options)
         end
     end
     local function close()
+        physicalCue = nil
         scrollSeq = nil
         probeSeq = nil
         if target >= 0 then report(false) end
@@ -117,6 +119,7 @@ function API.bind(name, options)
         if d.kind == "probe" then
             if d.repaint == true then repaint = true end
             if challenge ~= d.challenge then
+                physicalCue = nil
                 scrollSeq = nil
                 challenge, seq = d.challenge, 0
                 table.clear(inbox)
@@ -143,6 +146,7 @@ function API.bind(name, options)
     -- A change in the available controls invalidates queued actions even
     -- when a loading screen and its menu use the same token.
     local function poll(rt, token, backOnly, keyCapture, physical)
+        physicalCue = nil
         physical = physical == true
         scrollSeq = nil
         if type(rt) ~= "number" or rt < 0 or rt > 2147483647 or rt % 1 ~= 0 or token == nil then
@@ -186,6 +190,23 @@ function API.bind(name, options)
             return action
         end
         return nil
+    end
+    -- Use instead of step on a physical press or hold. The callback is
+    -- valid for one dispatch and never acknowledges a handset gesture.
+    local function physical(rt, drawn, current)
+        if not actionReceipts or drawn == nil or drawn ~= current then
+            close()
+            return nil
+        end
+        poll(rt, drawn, false, false, true)
+        if not localOnly or challenge == 0 then return nil end
+        local function play(kind)
+            if physicalCue ~= play then return end
+            physicalCue = nil
+            navigation(kind)
+        end
+        physicalCue = play
+        return play
     end
     -- Opt-in menus confirm the exact hit after dispatch, before rendering.
     -- Keep the original identity even if a worker answers on a later tick.
@@ -264,7 +285,7 @@ function API.bind(name, options)
         return action, confirmation(action)
     end
     return { poll = if pollReceipts then pollConfirmed else poll, close = close, step = step, needs_paint = needs_paint,
-        recent_probe = recent_probe, scrolled = scrolled, navigation = navigation, moved = moved }
+        recent_probe = recent_probe, scrolled = scrolled, physical = physical, navigation = navigation, moved = moved }
 end
 
 -- Bind once per app. After local input, step(liveTable, name, body, seconds,

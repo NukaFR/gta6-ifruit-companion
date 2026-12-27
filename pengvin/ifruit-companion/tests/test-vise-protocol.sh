@@ -376,6 +376,46 @@ do
     phone.close()
 end
 
+-- A physical press suspends touch for this tick. A stale callback must
+-- never sound on the next press, after release or on another viewer.
+do
+    local phone = sdk().bind("example.radio", {action_receipts=true})
+    local function press() return phone.physical(77, "list", "list") end
+    assert(press() == nil)
+    listener({kind="probe", target=77, challenge=99})
+    phone.poll(77, "list")
+    listener({kind="accept", app="example.radio", target=77, challenge=99,
+        revision=sent[#sent].revision, seq=1})
+    local old = assert(press())
+    local play = assert(press())
+    local page, n = sent[#sent], #sent
+    assert(page.local_only and page.open)
+    old("back")
+    play("select")
+    play("move")
+    assert(#sent == n+1 and sent[#sent].navigation == "select")
+    assert(sent[#sent].revision == page.revision and not sent[#sent].action_seq)
+    old = assert(press())
+    listener({kind="accept", app="example.radio", target=77, challenge=99,
+        revision=page.revision, seq=2})
+    assert(phone.poll(77, "list") == nil and not sent[#sent].local_only)
+    n = #sent
+    old("move")
+    assert(#sent == n)
+    old = assert(press())
+    listener({kind="probe", target=77, challenge=100})
+    n = #sent
+    old("back")
+    assert(#sent == n)
+    old = assert(press())
+    assert(phone.physical(77,"list","other") == nil and not sent[#sent].open)
+    n = #sent
+    old("move")
+    assert(#sent == n)
+    assert(phone.physical(-1,"list","list") == nil)
+end
+print("Physical navigation, pending gestures and stale sound callbacks passed")
+
 local idle = sdk().bind("example.static")
 for _, bad in {-1, 3.5, 2147483648} do
     idle.poll(bad, "page")

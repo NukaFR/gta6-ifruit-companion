@@ -58,14 +58,14 @@ local function clean()
         "local function input()",
         r#"local allowed = { up=true, down=true, left=true, right=true, accept=true, back=true,
     tab_left=true, tab_right=true, scroll=true, catalog_search=true }
-local function pageKey()
+local function pageKey(displayedMessage)
     if not inputPhone or not active or not attached or not rt or closing
         or (registration and registration.sent) then return nil end
     -- Revisions must track the specific vehicle, account, available actions
     -- and displayed prices. A changed quote invalidates even a held tap.
     return table.concat({mode, origin, row, pos, focus, car, slot, cash, query,
         group, brand, order, lang, #list, garage[1], garage[2], tostring(owner),
-        tostring(fav), tostring(budget), msg, tostring(fleet), tostring(stars[car]), tostring(issue),
+        tostring(fav), tostring(budget), displayedMessage or msg, tostring(fleet), tostring(stars[car]), tostring(issue),
         tostring(rawState), tostring(saleFocus), tostring(job), tostring(registration),
         tostring(registration and registration.ready), tostring(receipt)}, "|")
 end
@@ -111,7 +111,11 @@ local function remote(blocked)
     gestures.swipe_pages = mode=="grid" and #list>6
     gestures.swipe_values = if mode=="grid" then "on_page" else mode=="filters"
     gestures.swipe_rows = mode=="grid" or mode=="filters"
-    return inputPhone.step(rt,layout,pageKey(),blocked,allowed,hit)
+    if blocked and inputPhone.physical then
+        return nil,nil,nil,inputPhone.physical(rt,layout,pageKey())
+    end
+    local key,index,_,confirm=inputPhone.step(rt,layout,pageKey(),blocked,allowed,hit)
+    return key,index,confirm
 end
 local function input()"#,
     )?;
@@ -200,11 +204,24 @@ local function input()"#,
         .replace("press(0xDB,\"X\")", "shortcut");
     let dispatch = r#"    local shortcut = if mode=="search" then press(0xDB,"X")
         elseif mode=="registered" or mode=="fleet" or mode=="grid" or mode=="details" then press(88,"X") else false
-    local key,index,_,confirm=remote(not not (back or yes or dx~=0 or dy~=0 or shortcut))
+    local pressed = not not (back or yes or dx~=0 or dy~=0 or shortcut)
+    local key,index,confirm,play=remote(pressed)
+    if not pressed then play=nil end
     -- Closing the catalog releases the display inside stop().
     if confirm and key=="back" and mode=="grid" then confirm() confirm=nil end
+    if play and back and mode=="grid" then play("back") play=nil end
+    -- A refused action can replace just the footer with an error.
+    local previous, displayedMessage = mode, msg
     applyInput(back,yes,dx,dy,shortcut,key,index)
     if confirm and layout~=pageKey() then confirm() end
+    if play and layout~=pageKey(displayedMessage) then
+        -- Typing and deleting characters are edits, not menu navigation.
+        if previous=="search" and mode=="search" then
+            if not back and (dx~=0 or dy~=0) then play("move") end
+        elseif back then play("back")
+        elseif yes or shortcut then play("select")
+        else play("move") end
+    end
 end
 
 "#;

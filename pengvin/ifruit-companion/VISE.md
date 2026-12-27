@@ -76,23 +76,27 @@ For a native worker running inside the same PengVIn process on Linux x86-64, `st
 
 Call `phone.navigation(kind)` once for an accepted keyboard or controller action on a visible page with action receipts enabled. Use `"move"` when the highlight changes, `"select"` when an item opens or activates, and `"back"` when the user leaves a page. The shorthand `phone.moved()` sends `"move"`. If the menu closes, report the action just after its final check and before detaching the display.
 
-These sounds never confirm a touch or vibrate the handset. Skip redraws, locked items, blocked moves and actions from the handset. The Apps folder, ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes use this API. TRAP reports Select after combining the keyboard, controller and game phone signals for a single press.
+These sounds never confirm a touch or vibrate the handset. Skip redraws, locked items, blocked moves and actions from the handset. The Apps folder, ViceGarage, The Contractor, TRAP, Palmshift, Boat Hoes and Trailer Hoes use this API. TRAP reports Select after combining the keyboard, controller and game phone signals for a single press.
 
-If your menu suspends touch while a physical button is held, use the fifth argument to `poll` on each held tick, as ViceGarage does. The SDK discards pending touches on both press and release. Keep calling `close` when the menu loses the screen. Older SDKs have no `navigation` function, so keep the original fallback.
+When a physical button takes priority, call `phone.physical(target, drawnKey, currentKey)` **instead of** `step` on every pressed or held tick. Use the same ownership checks and page keys as for touch. This discards pending gestures and keeps Android sound available during a hold. The optional callback works once, until the next poll, close or viewer change. Call it only if the menu accepted the action. Always run your original physical handler, even without a viewer.
 
 ```luau
+-- Bind with {action_receipts = true}. Run before the ordinary touch step.
 if physicalDirectionHeld then
-    if phone.navigation then
-        phone.poll(target, drawnPage, false, false, true)
-    else
+    local play
+    if phone and phone.physical then
+        play = phone.physical(target, drawnKey, currentKey)
+    elseif phone then
         phone.close()
     end
     local before = selected
     handlePhysicalDirection()
-    if phone.navigation and selected ~= before then phone.navigation("move") end
+    if play and selected ~= before then play("move") end
     return
 end
 ```
+
+Resume `step` when the button is released. Call `close` on loss of ownership. Apps that handle their own page validation can still pass `true` as the fifth argument to `poll` and use `navigation` directly, as ViceGarage does.
 
 ## Android keyboard for public catalog filters
 
