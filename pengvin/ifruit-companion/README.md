@@ -64,6 +64,8 @@ When a registered phone app turns sideways or the phone displays a wide attached
 
 On the upright PengVIn home screen, swipe up to reveal the next row or down to go back. You can also use the arrows below the grid. Tap an icon to open it.
 
+The updated renderer moves the grid one row per gesture, even when the Apps folder leaves the selection out of sync. The game keeps control if you press a direction on the keyboard or controller. Older helpers still use directional presses, so a swipe after closing Apps can stall until you move the selection.
+
 For PengVIn apps with `managed_app` set and VISE menus with `tap_select` set, swipe to move the highlight and tap anywhere to select it. Back returns one level. The companion hides unsupported buttons.
 
 Apps, TRAP and multi-tab ViceGarage lists use [page swipes](VISE.md#swiping-between-pages). Swipe left to advance one page or right to go back. The page changes on release. Returning to the starting point cancels the swipe. Single-tab ViceGarage lists and detail sliders keep horizontal adjustments.

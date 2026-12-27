@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(crate) struct Grid {
     active: bool,
+    pub(super) row: Option<crate::mirror::HomeRow>,
     focus: crate::cues::HomeFocus,
     finger: Option<Finger>,
     pending: Option<Scroll>,
@@ -21,11 +22,14 @@ struct Returning {
     requested: bool,
 }
 
-fn home(state: PhoneState) -> bool {
+fn upright_slot(state: PhoneState) -> bool {
     state.flags == PhoneState::HOME | PhoneState::FREE
         && state.open == 0
         && (0..16).contains(&state.slot)
-        && state.selected != 0
+}
+
+fn home(state: PhoneState) -> bool {
+    upright_slot(state) && state.selected != 0
 }
 struct Finger {
     x: f32,
@@ -39,6 +43,7 @@ struct Scroll {
     // Read the home layout only for a requested scroll. A single swipe
     // exposes one new row, even when many rows are off screen.
     steps: Option<Vec<u32>>,
+    start: Option<(u32, u32)>,
     ready: bool,
 }
 
@@ -131,6 +136,7 @@ impl Grid {
                     down: if tap { finger.x > 0.5 } else { dy < 0.0 },
                     until: Instant::now() + Duration::from_millis(960),
                     steps: None,
+                    start: None,
                     ready: false,
                 });
             }
@@ -140,6 +146,12 @@ impl Grid {
     }
 
     pub fn focus_changed(&mut self, state: PhoneState) -> bool {
+        // During a row change PengVIn briefly reports the landing slot
+        // with no tile ID. Preserve only sound history across that gap.
+        // Input stays disabled until the tile actually has focus.
+        if state.selected == 0 && upright_slot(state) {
+            return false;
+        }
         self.focus.changed(self.active.then_some(state.selected))
     }
 
@@ -164,6 +176,14 @@ impl Grid {
         if scroll.steps.is_none() {
             let tiles = tiles();
             scroll.steps = path(&tiles, slot, scroll.down);
+            scroll.start = Some((state.selected, slot as u32));
+        } else if scroll
+            .start
+            .is_some_and(|start| start != (state.selected, slot as u32))
+        {
+            // The player moved before the gesture was dispatched.
+            self.pending = None;
+            return;
         }
         let Some(steps) = &scroll.steps else {
             self.pending = None;
@@ -177,11 +197,31 @@ impl Grid {
     // Called only when the normal phone input queue is empty and the
     // previous key has been released. Nothing survives a change of owner.
     pub fn take(&mut self, now: Instant) -> Option<u8> {
+        let row = self.row;
+        self.take_with(now, |selection, down| {
+            row.is_some_and(|host| host.request(selection, down))
+        })
+    }
+
+    fn take_with(
+        &mut self,
+        now: Instant,
+        request: impl FnOnce((u32, u32), bool) -> bool,
+    ) -> Option<u8> {
         if self.take_back(now) {
             return Some(0x1b);
         }
         let scroll = self.pending.as_mut()?;
         if !scroll.ready {
+            return None;
+        }
+        // A private app can consume the focus event for its icon. In that
+        // case a chain of keys would start at the wrong tile. Ask the host
+        // to reveal exactly one row, once, before the first legacy key.
+        if let Some(start) = scroll.start.take()
+            && request(start, scroll.down)
+        {
+            self.pending = None;
             return None;
         }
         let steps = scroll.steps.as_mut()?;
@@ -326,6 +366,61 @@ mod tests {
         assert_eq!(path(&tiles(4), 12, true), None);
         assert_eq!(path(&tiles(0), 0, false), None);
     }
+    #[test]
+    fn one_row_scroll_never_sends_a_key_to_the_stale_selection() {
+        let mut grid = Grid::default();
+        let request = |grid: &mut Grid| {
+            grid.update(at(0), Vec::new);
+            for down in [true, false] {
+                assert!(grid.point(0.53, 0.80, down));
+            }
+            grid.update(at(0), || tiles(0));
+        };
+        request(&mut grid);
+        let mut calls = vec![];
+        let send = |selection, down| {
+            calls.push((selection, down));
+            true
+        };
+        assert_eq!(grid.take_with(Instant::now(), send), None);
+        assert_eq!(calls, [((1, 0), true)]);
+        assert_eq!(grid.take(Instant::now()), None);
+
+        request(&mut grid);
+        grid.update(at(1), || panic!());
+        assert_eq!(grid.take_with(Instant::now(), |_, _| panic!()), None);
+        request(&mut grid);
+        assert_eq!(grid.take_with(Instant::now(), |_, _| false), Some(0x28));
+        grid.update(at(4), || panic!());
+        assert_eq!(grid.take_with(Instant::now(), |_, _| panic!()), Some(0x28));
+    }
+
+    #[test]
+    fn row_transition_clicks_only_when_the_new_tile_arrives() {
+        let mut grid = Grid::default();
+        let mut frame = |state| {
+            grid.update(state, Vec::new);
+            grid.focus_changed(state)
+        };
+        let rebuilding = PhoneState {
+            selected: 0,
+            ..at(14)
+        };
+        assert!(!frame(at(14)));
+        assert!(!frame(rebuilding));
+        assert!(frame(PhoneState {
+            selected: 19,
+            ..at(14)
+        }));
+        assert!(!frame(PhoneState {
+            selected: 19,
+            ..at(14)
+        }));
+        assert!(!frame(rebuilding));
+        assert!(!frame(PhoneState::default()));
+        assert!(!frame(at(0)));
+    }
+
     #[test]
     fn ordinary_taps_pass_and_loss_of_home_cancels_an_arrow() {
         let mut grid = Grid::default();

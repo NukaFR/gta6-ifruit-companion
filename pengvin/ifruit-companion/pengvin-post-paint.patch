@@ -2252,7 +2252,7 @@ index 37788825..30c9f5cb 100644
 +    }
 +}
 diff --git i/crates/pengvin-runtime/src/phone/mod.rs w/crates/pengvin-runtime/src/phone/mod.rs
-index 5a5af034..357a5145 100644
+index dee6422a..2e25252e 100644
 --- i/crates/pengvin-runtime/src/phone/mod.rs
 +++ w/crates/pengvin-runtime/src/phone/mod.rs
 @@ -22,7 +22,7 @@ mod pages;
@@ -2283,7 +2283,7 @@ index 5a5af034..357a5145 100644
      /// The phone is on its side or upright now, as the player holds it: its next picture is laid that
      /// way.
      fn rotated(&self, _landscape: bool) {}
-@@ -484,6 +496,100 @@ pub struct Doing {
+@@ -484,6 +496,122 @@ pub struct Doing {
      pub side: bool,
  }
 
@@ -2326,9 +2326,31 @@ index 5a5af034..357a5145 100644
 +    apps::editor(id, &app, || open_apps(|o| o.edit(id, screen, press, |serial| f(owner, serial))))
 +}
 +
++// Private extension of the extra-controls callback. Zero screen and app
++// cannot address a registered page. Older hosts return zero for this pair.
++const HOME_ROW: u64 = 0x4946_524F_5700_0001;
++
++fn row_start(slot: usize, tiles: usize, direction: u8) -> Option<usize> {
++    if slot >= tiles || tiles > 16 { return None; }
++    match direction {
++        UP => Some(slot % 4),
++        DOWN if tiles == 16 => Some(12 + slot % 4),
++        _ => None,
++    }
++}
++
 +/// Query with (ticket, action) = (0, 0). An action must echo the entire
 +/// ticket, including the app's registration and layout serial in the high bits.
 +pub(crate) extern "C" fn extra_on_screen(screen: u64, id: u32, stamp: u64, ticket: u64, action: u8) -> u64 {
++    if screen == 0 && id == 0 && stamp == HOME_ROW && matches!(action, UP | DOWN) {
++        // Even a rejected gesture is consumed. Never retry it as a title key.
++        let seen = HOME_UP.load(Ordering::Acquire);
++        if fresh(seen) && !ASKING.load(Ordering::Acquire) {
++            let selection = (ticket as u32, (ticket >> 32) as u32);
++            open_apps(|o| o.queue_row(seen, selection, action));
++        }
++        return HOME_ROW;
++    }
 +    if screen == 0 || id == 0 || is_window(id) || (action != 0 && ASKING.load(Ordering::Acquire)) {
 +        return 0;
 +    }
@@ -2384,7 +2406,7 @@ index 5a5af034..357a5145 100644
  pub fn doing() -> Doing {
      let side = turn::wanted();
      if is_open(SIDE_ID) {
-@@ -925,6 +1031,58 @@ pub(crate) fn deliver() {
+@@ -925,6 +1053,58 @@ pub(crate) fn deliver() {
                  }
              }
              News::Wheel(notches) => app.wheel(notches),
@@ -2443,7 +2465,7 @@ index 5a5af034..357a5145 100644
              News::Over => {
                  if let Some(landscape) = apps::opens(id, open_apps(|o| o.side())) {
                      app.rotated(landscape);
-@@ -936,6 +1094,7 @@ pub(crate) fn deliver() {
+@@ -936,6 +1116,7 @@ pub(crate) fn deliver() {
              }
              News::Rotate => {
                  if let Some(landscape) = apps::rotate(id) {
@@ -2451,8 +2473,45 @@ index 5a5af034..357a5145 100644
                      // It stays so once the app is closed.
                      open_apps(|o| o.hold(landscape));
                      app.rotated(landscape);
+@@ -1630,11 +1811,16 @@ fn upright(t: Title, home: Home, inputs: bool, free: bool, covered: bool) -> Res
+     } else {
+         scroll::hide();
+     }
+-    let slot = with(|p| p.slot()).flatten().map(|slot| slot as usize);
++    let selection = with(|p| p.selected().zip(p.slot())).flatten();
++    let slot = selection.map(|(_, slot)| slot as usize);
+     let past = slot.map_or(0, |slot| scroll::past(slot, rows));
+     HOME_TAKES.store(SECOND | past, Ordering::Release);
+     let lands = with(|p| p.lands()) == Some(true);
+-    open_apps(|o| o.lands(lands));
++    let seen = HOME_UP.load(Ordering::Acquire);
++    let row = open_apps(|o| {
++        o.lands(lands);
++        o.take_row(seen, selection)
++    });
+     set_home_up(free);
+     let to_open = TO_OPEN.swap(0, Ordering::AcqRel);
+     if free && to_open != 0 {
+@@ -1648,6 +1834,17 @@ fn upright(t: Title, home: Home, inputs: bool, free: bool, covered: bool) -> Res
+             if land.is_some() {
+                 arrange(t, home, land)?;
+             }
++        } else if asked == 0 && !over && !lands && fresh(seen)
++            && !ASKING.load(Ordering::Acquire)
++            && let (Some(direction), Some(slot)) = (row, slot)
++            && let Some(edge) = row_start(slot, rows.tiles, direction)
++        {
++            // A mod can take the focus event for its tile. Scroll from the
++            // edge of the visible grid, never by replaying keys from that tile.
++            let land = desk().scroll(direction, edge);
++            if land.is_some() {
++                arrange(t, home, land)?;
++            }
+         }
+     }
+     Ok(())
 diff --git i/crates/pengvin-runtime/src/phone/open.rs w/crates/pengvin-runtime/src/phone/open.rs
-index deacb054..d117e924 100644
+index deacb054..3c091cbe 100644
 --- i/crates/pengvin-runtime/src/phone/open.rs
 +++ w/crates/pengvin-runtime/src/phone/open.rs
 @@ -52,6 +52,15 @@ pub enum Why {
@@ -2491,7 +2550,7 @@ index deacb054..d117e924 100644
      /// It is over the home, which it draws on itself.
      Over,
      /// The player turns the phone.
-@@ -108,6 +130,10 @@ struct Open {
+@@ -108,12 +130,18 @@ struct Open {
  #[derive(Debug, Default)]
  pub(super) struct Apps {
      open: Option<Open>,
@@ -2502,7 +2561,23 @@ index deacb054..d117e924 100644
      held: [Held; 3],
      /// What the last press was made on.
      source: Source,
-@@ -220,9 +246,157 @@ impl Apps {
+     rotate: [Rotate; 3],
+     /// The press the home screen took and nobody asked for yet, 0 for none.
+     asked: u8,
++    /// One home gesture, scoped to this frame and selection.
++    row: Option<(u64, (u32, u32), u8)>,
+     /// Whether the home's focus is still on its way to a tile.
+     lands: bool,
+     /// Whether the player has the phone on its side, and whether the upright home was up since the
+@@ -132,6 +160,7 @@ impl Apps {
+
+     /// The home screen or an app takes presses from now on: one that is down already is not its.
+     pub(super) fn anew(&mut self) {
++        self.row = None;
+         for held in &mut self.held {
+             held.stale = true;
+             held.again = None;
+@@ -220,9 +249,169 @@ impl Apps {
          self.news.push_back((app, News::Opened));
      }
 
@@ -2550,6 +2625,18 @@ index deacb054..d117e924 100644
 +            self.tell(id, News::TextPress { screen, ticket, accept });
 +        }
 +        result
++    }
++
++    pub(super) fn queue_row(&mut self, frame: u64, selection: (u32, u32), direction: u8) {
++        if self.open.is_none() && !self.side && self.idle() && self.asked == 0 {
++            self.row = Some((frame, selection, direction));
++        }
++    }
++
++    pub(super) fn take_row(&mut self, frame: u64, selection: Option<(u32, u32)>) -> Option<u8> {
++        let (seen, target, direction) = self.row.take()?;
++        (seen == frame && Some(target) == selection && self.open.is_none() && !self.side
++            && self.idle() && self.asked == 0).then_some(direction)
 +    }
 +
 +    fn idle(&self) -> bool {
@@ -2662,7 +2749,7 @@ index deacb054..d117e924 100644
      }
 
      /// Closes the open app; true when none has the screen after it. Presses it has not heard go
-@@ -460,3 +634,185 @@ impl Apps {
+@@ -460,3 +649,185 @@ impl Apps {
          }
      }
  }
@@ -2972,7 +3059,7 @@ index e9daae11..8c05764c 100644
      }
  }
 diff --git i/crates/pengvin-runtime/src/phone/tests.rs w/crates/pengvin-runtime/src/phone/tests.rs
-index 8a69c847..c86689d7 100644
+index 8a69c847..6c3081aa 100644
 --- i/crates/pengvin-runtime/src/phone/tests.rs
 +++ w/crates/pengvin-runtime/src/phone/tests.rs
 @@ -492,6 +492,65 @@ fn listing(name: &str, does: Does) -> Listing {
@@ -3041,7 +3128,7 @@ index 8a69c847..c86689d7 100644
  /// The phone up with none, and then an app that has the focus.
  fn phone_with_late(does: Does) -> (Script, u32, Arc<Noted>) {
      let mut script = Script::new();
-@@ -532,3 +591,122 @@ fn an_app_can_be_removed_from_its_own_call() {
+@@ -532,3 +591,149 @@ fn an_app_can_be_removed_from_its_own_call() {
      script.tap(OURS);
      assert_eq!(removed.try_recv(), Ok(true));
  }
@@ -3163,4 +3250,31 @@ index 8a69c847..c86689d7 100644
 +    state.set_want_text(92, false);
 +    state.release_focus(91);
 +    state.set_window_focused(false);
++}
++
++#[test]
++fn home_swipes_are_one_shot_and_yield_to_the_player() {
++    let mut apps = Apps::default();
++    let selected = (3729526791, 0);
++    let now = 100;
++    let queue = |apps: &mut Apps| apps.queue_row(now, selected, DOWN);
++    queue(&mut apps);
++    assert_eq!(apps.take_row(now, Some(selected)), Some(DOWN));
++    assert_eq!(apps.take_row(now, Some(selected)), None);
++    queue(&mut apps);
++    assert_eq!(apps.take_row(now + 1, Some(selected)), None);
++    queue(&mut apps);
++    assert_eq!(apps.take_row(now, Some((selected.0, 1))), None);
++    queue(&mut apps);
++    apps.poll(Source::Keys, RIGHT, Instant::now(), 0);
++    assert_eq!(apps.take_row(now, Some(selected)), None);
++    apps.poll(Source::Keys, 0, Instant::now(), 0);
++    assert_eq!(apps.take_row(now, Some(selected)), None);
++    queue(&mut apps);
++    apps.anew();
++    assert_eq!(apps.take_row(now, Some(selected)), None);
++    assert_eq!(row_start(0, 16, DOWN), Some(12));
++    assert_eq!(row_start(15, 16, DOWN), Some(15));
++    assert_eq!(row_start(14, 15, UP), Some(2));
++    assert_eq!(row_start(15, 15, UP), None);
 +}

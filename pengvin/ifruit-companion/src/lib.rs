@@ -1513,6 +1513,7 @@ impl NativeMod for Companion {
         let moved = {
             let mut grid = self.bridge.grid.lock().unwrap_or_else(|e| e.into_inner());
             let state = if home { phone } else { Default::default() };
+            grid.row = self.capture.paint.home_row();
             grid.update(state, || self.host.phone().tiles());
             let now = Instant::now();
             let local = self.local_input.swap(false, Ordering::AcqRel);

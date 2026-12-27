@@ -146,6 +146,21 @@ const _: () = assert!(size_of::<TouchWatch>() == 72);
 // app. A probe (ticket and action zero) returns an opaque identity with
 // three capability bits. The identity itself never goes over the wire.
 type ExtraFn = extern "C" fn(u64, u32, u64, u64, u8) -> u64;
+
+// Only the upright home uses the reserved (screen, app) = (0, 0).
+// A matching reply consumes the gesture even when the host declined it.
+// Earlier helpers return zero and continue using directional input.
+#[derive(Clone, Copy)]
+pub(super) struct HomeRow(ExtraFn);
+
+impl HomeRow {
+    pub fn request(self, (id, slot): (u32, u32), down: bool) -> bool {
+        const HOME_ROW: u64 = 0x4946_524F_5700_0001;
+        let ticket = (u64::from(slot) << 32) | u64::from(id);
+        (self.0)(0, 0, HOME_ROW, ticket, if down { 2 } else { 1 }) == HOME_ROW
+    }
+}
+
 #[repr(C)]
 struct AppWatch {
     touch: TouchWatch,
@@ -299,6 +314,10 @@ pub(super) struct Paint {
 }
 
 impl Paint {
+    pub fn home_row(&self) -> Option<HomeRow> {
+        self.extra.get().copied().map(HomeRow)
+    }
+
     pub fn clear(&self) {
         self.stamp.store(0, Ordering::Release);
         self.screen.store(0, Ordering::Release);
