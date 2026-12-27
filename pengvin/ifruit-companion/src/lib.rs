@@ -5,6 +5,7 @@ mod input_queue;
 mod jpeg;
 mod managed;
 mod mirror;
+mod navigation;
 mod phone_audio;
 mod phone_display;
 mod phone_state;
@@ -469,6 +470,7 @@ struct Companion {
     phone_view: phone_view::PhoneView,
     input: Mutex<InputQueue>,
     local_input: AtomicBool,
+    direction: navigation::Direction,
     phone_display: Option<PhoneDisplay>,
     phone_active: u64,
     phone_state: u64,
@@ -771,12 +773,15 @@ impl Companion {
 
 impl NativeMod for Companion {
     // A press can begin and end between game ticks. Keep only an activity
-    // bit, never a key identity. No event is consumed or modified.
+    // bit and directional timestamps, never a key identity.
     const HAS_KEY_LISTENER: bool = true;
     const HAS_MOUSE_LISTENER: bool = true;
     const HAS_GAMEPAD_LISTENER: bool = true;
 
-    fn on_key(&self, _: u8, down: bool, _: u16, _: u8) -> bool {
+    fn on_key(&self, key: u8, down: bool, _: u16, _: u8) -> bool {
+        if navigation::arrow(key) {
+            self.direction.key(down, mono_ms());
+        }
         if down {
             self.local_input.store(true, Ordering::Release);
         }
@@ -791,6 +796,9 @@ impl NativeMod for Companion {
     }
 
     fn on_gamepad(&self, _: u32, connected: bool, p: &mut pengvin_mod::input::Pad) -> u32 {
+        if connected && navigation::steering(p) {
+            self.direction.note(mono_ms());
+        }
         if connected
             && (p.buttons != 0
                 || p.left_trigger > 0.2
@@ -873,6 +881,7 @@ impl NativeMod for Companion {
             phone_view: phone_view::PhoneView::default(),
             input: Mutex::new(InputQueue::new(Instant::now())),
             local_input: AtomicBool::new(false),
+            direction: navigation::Direction::default(),
             phone_display: PhoneDisplay::resolve(&natives),
             phone_active,
             phone_state,
@@ -1527,10 +1536,10 @@ impl NativeMod for Companion {
         if let Some(action) = take_app_action(&self.bridge, route, &input, focused && watching) {
             self.capture.paint.app_action(route, action);
         }
-        let home = touch_active && !app && watching && focused && !changed;
-        let moved = {
+        let native = touch_active && !app && watching && focused && !changed;
+        let (moved, on_grid) = {
             let mut grid = self.bridge.grid.lock().unwrap_or_else(|e| e.into_inner());
-            let state = if home { phone } else { Default::default() };
+            let state = if native { phone } else { Default::default() };
             grid.row = self.capture.paint.home_row();
             grid.update(state, || self.host.phone().tiles());
             let now = Instant::now();
@@ -1542,9 +1551,26 @@ impl NativeMod for Companion {
                     !self.bridge.accepts_native_touch() || input.held.is_some() || local
                 });
             }
-            grid.focus_changed(state)
+            (grid.focus_changed(state), grid.tracks_focus())
         };
-        if moved {
+        let direction = self.direction.take();
+        let observe =
+            native && !on_grid && input.held.is_none() && self.bridge.accepts_native_touch();
+        let selected = if observe {
+            phone_touch::visible_selection()
+        } else {
+            None
+        };
+        let local_move = input
+            .navigation
+            .update(observe, direction, mono_ms(), selected, || {
+                use pengvin_mod::input::{VK_DOWN, VK_LEFT};
+                let keys = self.host.input();
+                (VK_LEFT..=VK_DOWN).any(|key| keys.is_key_down(key))
+            });
+        if local_move {
+            self.bridge.selection_sound();
+        } else if moved {
             self.bridge.phone_sound(cues::Cue::Move);
         }
         let backs = self.bridge.back_presses.load(Ordering::Relaxed);

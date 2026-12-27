@@ -325,6 +325,8 @@ struct Finger {
 #[derive(Clone, Copy)]
 struct View {
     widget: u64,
+    #[cfg(unix)]
+    audio_widget: u64,
     /// The widget all of the phone's are in.
     root: u64,
     list: u64,
@@ -1026,6 +1028,26 @@ fn look(base: usize, screens: u64) {
     else {
         return;
     };
+    // In Messages the suggested row and the thread list remember
+    // separate selections. Check the same active-list flag as LEAVE_LIST
+    // on the paint thread. Keep the finger's chosen widget intact.
+    #[cfg(unix)]
+    let view = if view.list != 0 && focus.len() > 1 {
+        let audio_widget = crate::navigation::highlight(&focus, view.widget, |c, w| {
+            alive(base, c)
+                && u8_at(c + 0x1b1) != 0
+                && (w == view.widget
+                    || (present(base, (c, w))
+                        && on_screens(screens, w)
+                        && top(base, w) == view.root))
+        });
+        View {
+            audio_widget,
+            ..view
+        }
+    } else {
+        view
+    };
     let middle = view.middle();
     let mut st = state();
     st.looked = now;
@@ -1069,6 +1091,8 @@ fn view_from(base: usize, w: u64, now: u64) -> Option<View> {
     let layer = layer(base, root);
     let mut view = View {
         widget: w,
+        #[cfg(unix)]
+        audio_widget: w,
         root,
         list: u64_at(w + 0x70),
         at: now,
@@ -2682,6 +2706,27 @@ pub fn add_wheel(notches: i32) {
     if let Some(mut p) = pending_input() {
         p.wheel = (p.wheel + notches).clamp(-10, 10);
     }
+}
+
+/// Copy an already inspected widget identity. Never read title memory on
+/// the game tick or use a cached page layer as a selected item.
+#[cfg(unix)]
+pub(crate) fn visible_selection() -> Option<crate::navigation::Selection> {
+    if !OUT.load(Ordering::Acquire)
+        || PRESS_PENDING.load(Ordering::Acquire)
+        || WAS_DOWN.load(Ordering::Acquire)
+    {
+        return None;
+    }
+    let state = STATE.try_lock().ok()?;
+    let view = state.view?;
+    (view.list != 0 && now_us().saturating_sub(view.at) < 120_000).then_some(
+        crate::navigation::Selection {
+            root: view.root,
+            layer: view.layer,
+            item: view.audio_widget,
+        },
+    )
 }
 
 /// Updates whether positional phone touch is active. Closing the phone or entering

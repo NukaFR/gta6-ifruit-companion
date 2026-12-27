@@ -11,6 +11,8 @@ pub(crate) const STOW_MAX_PRESSES: u8 = 8;
 
 pub(crate) struct InputQueue {
     pub(crate) held: Option<(u8, Instant, bool)>,
+    #[cfg(unix)]
+    pub(crate) navigation: crate::navigation::Navigation,
     last_key: Option<u8>,
     last_release: Instant,
     next_key: Instant,
@@ -25,6 +27,8 @@ impl InputQueue {
     pub(crate) fn new(now: Instant) -> Self {
         Self {
             held: None,
+            #[cfg(unix)]
+            navigation: Default::default(),
             last_key: None,
             last_release: now,
             next_key: now,

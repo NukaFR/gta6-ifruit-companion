@@ -106,6 +106,7 @@ impl Sound {
 struct Recent {
     seq: u32,
     navigation: Option<(Cue, Instant)>,
+    selected_item: bool,
     message: Option<(Cue, Instant)>,
     ring: Option<(Cue, Instant)>,
     // App and local sound number stay in the host. The handset only
@@ -213,7 +214,7 @@ impl Sounds {
     // A slow client may miss a click. Never stall the game for audio.
     #[cfg(any(unix, test))]
     fn emit(&self, cue: Cue, now: Instant) {
-        self.play(cue, now, None, None);
+        self.play(cue, now, None, None, false);
     }
 
     fn play(
@@ -222,6 +223,7 @@ impl Sounds {
         now: Instant,
         owner: Option<(String, u32)>,
         touch_socket: Option<u64>,
+        selected_item: bool,
     ) {
         if self.events.receiver_count() == 0 {
             return;
@@ -231,6 +233,10 @@ impl Sounds {
         };
         // The same alert can arrive from the title and a mod on opposite
         // sides of another alert, e.g. a text arriving mid-ring.
+        // Two different rows can become visible in under 65 ms on a held
+        // direction. Only two consecutive observed changes bypass echo
+        // filtering. An ordinary key or touch can still describe the same move.
+        let distinct = selected_item && state.selected_item && cue == Cue::Move;
         let (last, cooldown) = match cue {
             Cue::Move | Cue::Select | Cue::Back => (&mut state.navigation, 65),
             Cue::Message => (&mut state.message, 280),
@@ -241,12 +247,17 @@ impl Sounds {
             Cue::Hangup => (&mut state.hangup, 280),
             Cue::Operator(..) => return, // Only help_voice can associate a VISE handle.
         };
-        if last.is_some_and(|(prior, at)| {
-            prior == cue && now.saturating_duration_since(at) < Duration::from_millis(cooldown)
-        }) {
+        if !distinct
+            && last.is_some_and(|(prior, at)| {
+                prior == cue && now.saturating_duration_since(at) < Duration::from_millis(cooldown)
+            })
+        {
             return;
         }
         *last = Some((cue, now));
+        if matches!(cue, Cue::Move | Cue::Select | Cue::Back) {
+            state.selected_item = selected_item;
+        }
         state.seq = state.seq % i32::MAX as u32 + 1;
         if matches!(cue, Cue::Ring | Cue::End) {
             state.ringing = owner.map(|key| (key, state.seq));
@@ -376,7 +387,7 @@ impl Bridge {
             self.sounds.stop_ring(owner, Instant::now());
         } else if self.window_focused.load(Ordering::Relaxed) {
             self.sounds
-                .play(Cue::Ring, Instant::now(), Some(owner), None);
+                .play(Cue::Ring, Instant::now(), Some(owner), None, false);
         }
     }
 
@@ -522,7 +533,16 @@ impl Bridge {
             self.window_focused.load(Ordering::Relaxed)
         };
         if audible && !self.stopping.load(Ordering::Relaxed) {
-            self.sounds.play(cue, Instant::now(), None, touch_socket);
+            self.sounds
+                .play(cue, Instant::now(), None, touch_socket, false);
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn selection_sound(&self) {
+        if self.live_audio() && !self.stopping.load(Ordering::Relaxed) {
+            self.sounds
+                .play(Cue::Move, Instant::now(), None, None, true);
         }
     }
 
@@ -644,6 +664,34 @@ mod tests {
         assert_eq!(output.try_recv().unwrap().cue, Cue::Move);
         bridge.camera_active.store(true, Ordering::Release);
         bridge.phone_key_sound(0x1b);
+        assert!(output.try_recv().is_err());
+    }
+
+    #[test]
+    fn close_selection_changes_still_filter_unconfirmed_echoes() {
+        let sounds = Sounds::default();
+        let mut output = sounds.subscribe();
+        let now = Instant::now();
+        for (ms, observed) in [
+            (0, true),
+            (57, true),
+            (59, false),
+            (151, false),
+            (167, true),
+        ] {
+            sounds.play(
+                Cue::Move,
+                now + Duration::from_millis(ms),
+                None,
+                None,
+                observed,
+            );
+        }
+        for ms in [0, 57, 151] {
+            let event = output.try_recv().unwrap();
+            assert_eq!(event.at, now + Duration::from_millis(ms));
+            assert!(event.touch_socket.is_none());
+        }
         assert!(output.try_recv().is_err());
     }
 
