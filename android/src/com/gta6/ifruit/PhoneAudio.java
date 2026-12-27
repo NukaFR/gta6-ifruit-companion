@@ -8,6 +8,7 @@ import android.util.Log;
 import android.view.View;
 
 import java.util.HashMap;
+import java.util.function.BooleanSupplier;
 
 /** Short, local, one-shot effects. Playback never requests focus or changes the user's volume. */
 final class PhoneAudio {
@@ -15,12 +16,14 @@ final class PhoneAudio {
     private final PhoneSound.Gate gate = new PhoneSound.Gate();
     private final HashMap<String, Integer> clips = new HashMap<>();
     private final View window;
+    private final BooleanSupplier touchFeedback;
     private final AudioManager audio;
     private SoundPool pool;
     // Allow one navigation, outgoing call, incoming call and text effect at once.
     private final int[] streams = new int[PhoneSound.Channel.values().length];
 
-    PhoneAudio(View window) {
+    PhoneAudio(View window, BooleanSupplier touchFeedback) {
+        this.touchFeedback = touchFeedback;
         this.window = window;
         audio = window.getContext().getSystemService(AudioManager.class);
     }
@@ -83,8 +86,13 @@ final class PhoneAudio {
     // disconnect or a slow UI thread. SoundPool drops unloaded clips.
     void receive(WsClient owner, PhoneSound event) {
         window.post(() -> {
-            boolean active = pool != null && owner.isOpen() && window.hasWindowFocus();
+            boolean active = owner.isOpen() && window.hasWindowFocus()
+                    && (pool != null || event.confirmedTouch);
             if (!gate.accept(owner, event, PhoneSound.nowMs(), active)) return;
+            // Haptics follow Android touch settings even with phone audio off.
+            if (event.confirmedTouch && touchFeedback.getAsBoolean() && Log.isLoggable(TAG, Log.DEBUG))
+                Log.d(TAG, "confirmed touch " + event.cue);
+            if (pool == null) return;
             try {
                 if (event.stopsRing()) {
                     stopStream(PhoneSound.Channel.INCOMING.ordinal());

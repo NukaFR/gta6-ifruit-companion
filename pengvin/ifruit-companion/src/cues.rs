@@ -53,19 +53,27 @@ pub(crate) struct Sound {
     cue: Cue,
     at: Instant,
     stop_ring: bool,
+    touch_socket: Option<u64>,
 }
 
 impl Sound {
+    #[cfg(test)]
     pub(crate) fn message(self, now: Instant) -> Option<String> {
+        self.message_for(now, None)
+    }
+    pub(crate) fn message_for(self, now: Instant, socket: Option<u64>) -> Option<String> {
         let ttl = if self.cue.live_only() { 180 } else { 650 };
         if now.saturating_duration_since(self.at) > Duration::from_millis(ttl) {
             return None;
         }
-        let msg = if self.stop_ring {
+        let mut msg = if self.stop_ring {
             serde_json::json!({"t":"phone_ring_stop","id":self.id})
         } else {
             serde_json::json!({"t":"phone_sound","cue":self.cue,"id":self.id})
         };
+        if socket.is_some() && socket == self.touch_socket {
+            msg["confirmed_touch"] = true.into();
+        }
         Some(msg.to_string())
     }
 }
@@ -125,11 +133,18 @@ impl Sounds {
 
     // A native cue and a successful control can describe the same sound.
     // A slow client may miss a click. Never stall the game for audio.
+    #[cfg(any(unix, test))]
     fn emit(&self, cue: Cue, now: Instant) {
-        self.play(cue, now, None);
+        self.play(cue, now, None, None);
     }
 
-    fn play(&self, cue: Cue, now: Instant, owner: Option<(String, u32)>) {
+    fn play(
+        &self,
+        cue: Cue,
+        now: Instant,
+        owner: Option<(String, u32)>,
+        touch_socket: Option<u64>,
+    ) {
         if self.events.receiver_count() == 0 {
             return;
         }
@@ -162,6 +177,7 @@ impl Sounds {
             id: state.seq,
             at: now,
             stop_ring: false,
+            touch_socket,
         });
     }
 
@@ -188,6 +204,7 @@ impl Sounds {
                 cue: Cue::Ring,
                 at: now,
                 stop_ring: true,
+                touch_socket: None,
             });
         }
     }
@@ -222,7 +239,8 @@ impl Bridge {
         if !ring.playing {
             self.sounds.stop_ring(owner, Instant::now());
         } else if self.window_focused.load(Ordering::Relaxed) {
-            self.sounds.play(Cue::Ring, Instant::now(), Some(owner));
+            self.sounds
+                .play(Cue::Ring, Instant::now(), Some(owner), None);
         }
     }
 
@@ -247,7 +265,26 @@ impl Bridge {
         }
     }
 
+    #[cfg(unix)]
+    pub(crate) fn confirm_menu(
+        &self,
+        confirm: impl FnOnce(&mut crate::vise::Session) -> Option<Cue>,
+    ) -> bool {
+        let mut menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(cue) = confirm(&mut menu) else {
+            return false;
+        };
+        let socket = menu.feedback_socket();
+        drop(menu);
+        self.phone_sound_to(cue, socket);
+        true
+    }
+
     pub(crate) fn phone_sound(&self, cue: Cue) {
+        self.phone_sound_to(cue, None);
+    }
+
+    fn phone_sound_to(&self, cue: Cue, touch_socket: Option<u64>) {
         if self.window_focused.load(Ordering::Relaxed)
             && !self.stopping.load(Ordering::Relaxed)
             && (!cue.live_only()
@@ -256,7 +293,7 @@ impl Bridge {
                     && !self.camera_active.load(Ordering::Relaxed)
                     && !self.stow_active.load(Ordering::Relaxed)))
         {
-            self.sounds.emit(cue, Instant::now());
+            self.sounds.play(cue, Instant::now(), None, touch_socket);
         }
     }
 

@@ -83,7 +83,24 @@ public final class PhoneSoundTest {
         require(!gate.accept(socket, event(id, "pickup"), 0, true), "disconnected pickup");
     }
 
+    private static void touchReceipts() {
+        PhoneSound.Gate gate = new PhoneSound.Gate();
+        Object socket = new Object();
+        gate.listen(socket, false);
+        PhoneSound tap = PhoneSound.from(1, "select", 0, true);
+        require(tap.confirmedTouch && gate.accept(socket, tap, 50, true), "live confirmation");
+        require(!gate.accept(socket, tap, 60, true), "duplicate confirmation");
+        require(!event(2, "move").confirmedTouch, "ordinary audio");
+        require(!PhoneSound.from(3, "ring", 0, true).confirmedTouch, "alerts cannot vibrate");
+        require(!PhoneSound.from(4, "move", 0, "true").confirmedTouch, "strict marker");
+        require(!gate.accept(socket, PhoneSound.from(5, "move", 0, true), 251, true), "stale");
+        require(!gate.accept(new Object(), PhoneSound.from(6, "move", 0, true), 30, true), "foreign");
+        gate.listen(socket, true);
+        require(!gate.accept(socket, PhoneSound.from(7, "move", 0, true), 30, true), "standby");
+    }
+
     public static void main(String[] args) {
+        touchReceipts();
         overlappingAlerts();
         stopRinging();
         outgoingCalls();

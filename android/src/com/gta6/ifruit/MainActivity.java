@@ -186,7 +186,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         screen = findViewById(R.id.stream);
         overlay = findViewById(R.id.touchOverlay);
         standby = findViewById(R.id.standby);
-        audio = new PhoneAudio(getWindow().getDecorView());
+        audio = new PhoneAudio(getWindow().getDecorView(), () ->
+                hapticsEnabled && liveScreen() && !editing && !sleeping && !cameraMode
+                        && screen.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK));
         NoticeState noticeState = new NoticeState();
         notices = new StandbyNotices(standby, audio, promptSender, noticeState, () -> {
             if (sleeping && !editing && hasWindowFocus()) beginViewing(true);
@@ -1880,7 +1882,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                         rawX = x;
                         rawY = y;
                         overlay.showTap(sx, sy);
-                        feedback(HapticFeedbackConstants.CLOCK_TICK);
+                        rawTouchFeedback();
                         sendRawTouch(sx, sy, true);
                         sendRawTouch(x, y, true);
                     }
@@ -1910,7 +1912,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     rawX = fx;
                     rawY = fy;
                     overlay.showTap(fx, fy);
-                    feedback(HapticFeedbackConstants.CLOCK_TICK);
+                    rawTouchFeedback();
                     sendRawTouch(fx, fy, true);
                     sendRawTouch(drag ? x : fx, drag ? y : fy, false);
                     scheduleQuickPoll();
@@ -1932,13 +1934,20 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     /** Sends the touch down at (x, y): the phone sees a press starting there. */
+    private void rawTouchFeedback() {
+        // The picture reacts immediately. Receipt-capable menus tick on the
+        // accepted action, so a blank row or cancelled gesture stays quiet.
+        if (!(session.status.confirmTouch && wsOpen && wsClient != null))
+            feedback(HapticFeedbackConstants.CLOCK_TICK);
+    }
+
     private void beginRawTouch(float x, float y) {
         rawDown = true;
         rawEdge = false;
         rawX = x;
         rawY = y;
         overlay.showTap(x, y);
-        feedback(HapticFeedbackConstants.CLOCK_TICK);
+        rawTouchFeedback();
         sendRawTouch(x, y, true);
     }
 

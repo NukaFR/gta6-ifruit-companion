@@ -68,24 +68,15 @@ unsafe extern "C" fn page(_: usize, _: Utf8, payload: Utf8) {
             match report {
                 Report::Page(page) => bridge.acknowledge_page(page),
                 Report::Action(receipt) => {
-                    let cue = bridge
-                        .handset
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .confirm_action(&receipt, std::time::Instant::now());
-                    if let Some(cue) = cue {
-                        bridge.phone_sound(cue);
-                    }
+                    bridge.confirm_menu(|menu| {
+                        menu.confirm_action(&receipt, std::time::Instant::now())
+                    });
                 }
                 Report::Scroll(receipt) => {
-                    let moved = bridge
-                        .handset
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .confirm_scroll(&receipt, std::time::Instant::now());
-                    if moved {
-                        bridge.phone_sound(Cue::Move);
-                    }
+                    bridge.confirm_menu(|menu| {
+                        menu.confirm_scroll(&receipt, std::time::Instant::now())
+                            .then_some(Cue::Move)
+                    });
                 }
                 Report::Overlay { overlay_busy } => {
                     bridge.vise_overlay.store(overlay_busy, Ordering::Release)

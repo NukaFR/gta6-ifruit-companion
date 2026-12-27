@@ -14,10 +14,16 @@ final class PhoneSound {
 
     final int id;
     final String cue;
+    final boolean confirmedTouch;
     final Channel channel;
     private final long startedMs;
 
     private PhoneSound(int id, String cue, Channel channel, long startedMs) {
+        this(id, cue, channel, startedMs, false);
+    }
+
+    private PhoneSound(int id, String cue, Channel channel, long startedMs, boolean confirmedTouch) {
+        this.confirmedTouch = confirmedTouch;
         this.id = id;
         this.cue = cue;
         this.channel = channel;
@@ -36,10 +42,15 @@ final class PhoneSound {
     boolean stopsRing() { return cue == null; }
 
     static PhoneSound from(Object id, Object cue, long startedMs) {
+        return from(id, cue, startedMs, false);
+    }
+
+    static PhoneSound from(Object id, Object cue, long startedMs, Object confirmedTouch) {
         if (!(id instanceof Integer) || (int)id < 1 || !(cue instanceof String)) return null;
         switch ((String)cue) {
             case "move": case "select": case "back":
-                return new PhoneSound((int)id, (String)cue, Channel.NAVIGATION, startedMs);
+                return new PhoneSound((int)id, (String)cue, Channel.NAVIGATION, startedMs,
+                        Boolean.TRUE.equals(confirmedTouch));
             case "ringback": case "pickup": case "hangup":
                 return new PhoneSound((int)id, (String)cue, Channel.OUTGOING, startedMs);
             case "ring": case "end":
@@ -72,7 +83,7 @@ final class PhoneSound {
             return true;
         }
 
-        boolean accept(Object socket, PhoneSound event, long nowMs, boolean audible) {
+        boolean accept(Object socket, PhoneSound event, long nowMs, boolean active) {
             if (owner == null || socket != owner) return false;
             long ageMs = nowMs - event.startedMs;
             boolean current = ageMs >= 0 && ageMs <= 250;
@@ -86,7 +97,7 @@ final class PhoneSound {
             for (int id : recent) if (id == event.id) return false;
             recent[next] = event.id;
             next = (next + 1) % recent.length;
-            if (!audible || (standby && !event.channel.alert()) || !current) return false;
+            if (!active || (standby && !event.channel.alert()) || !current) return false;
             if (event.channel == Channel.INCOMING) ringing = "ring".equals(event.cue) ? event.id : 0;
             return true;
         }

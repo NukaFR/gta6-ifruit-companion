@@ -727,6 +727,19 @@ public class SessionTest {
         folderToApp();
         appButtons();
         swipePages();
+        if (stamped(3).confirmTouch) throw new AssertionError("legacy host");
+        for (int i = 0; i < 7; i++) {
+            CompanionClient.Status page = stamped(3);
+            page.ws = page.confirmTouch = true;
+            if (i == 1) page.batchInput = false;
+            if (i == 2) page.ws = false;
+            if (i == 3) page.backOnly = true;
+            if (i == 4) page.menuTouch = false;
+            if (i == 5) page.frameRoutes = false;
+            if (i == 6) page.viewer = false;
+            page.normalizeControls();
+            if (page.confirmTouch != (i == 0)) throw new AssertionError("touch receipts " + i);
+        }
         landscapeStatus();
         transientNotices();
         unavailableApp();

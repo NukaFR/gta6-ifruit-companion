@@ -46,7 +46,11 @@ Only actions marked `true` in `allowed` can reach your menu. Omit `hit` to suppo
 
 If the game stalls for 450 ms without a page update, the companion stops accepting input and drops pending gestures. The SDK can keep the same picture if it answers the outstanding check for the same page before the next tick and within another 200 ms. A different menu, revision or control layout needs a fresh picture. Keep calling `step` on each active tick even when the menu has nothing new to draw.
 
-## Confirming a navigation sound
+## Confirming navigation sounds and touch feedback
+
+When you enable action receipts, the Android app still shows the touch immediately. On a live WebSocket connection it waits for your confirmation before giving a tactile tick. Only the phone that sent the touch gets the tick. Blank space, disabled controls and cancelled touches stay quiet. Phone sounds and haptics have separate settings. You can use the same callback for both.
+
+The host advertises `confirm_touch: true` on the visible menu. The originating socket receives `confirmed_touch: true` on the corresponding navigation sound. A button press, HTTP input or a mod sound alone never sets this flag. Older hosts keep the original touch-down feedback.
 
 If your menu redraws on a timer or handles input on a worker, pass `{action_receipts = true}` to `bind`. This turns off clicks inferred from page changes. For ordinary presses, `step` returns an optional fourth value, a function that confirms the action. Call it once when the menu accepts the hit, before publishing the next page or closing.
 

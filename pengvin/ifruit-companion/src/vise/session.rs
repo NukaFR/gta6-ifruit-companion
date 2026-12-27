@@ -66,6 +66,7 @@ pub(super) struct ActionReceipt {
 
 #[derive(Clone, Copy)]
 struct Action {
+    touch_socket: Option<u64>,
     kind: &'static str,
     x: f32,
     y: f32,
@@ -88,6 +89,7 @@ fn button(c: &Control) -> Option<Action> {
         _ => return None,
     };
     Some(Action {
+        touch_socket: None,
         kind,
         x: 0.0,
         y: 0.0,
@@ -125,6 +127,7 @@ pub(crate) struct Session {
     queue: VecDeque<(Action, Instant)>,
     sent: Option<Instant>,
     feedback: Option<Cue>,
+    feedback_socket: Option<u64>,
     scroll_pending: bool,
 }
 impl Session {
@@ -195,6 +198,14 @@ impl Session {
     }
     pub(crate) fn attached_page(&self) -> bool {
         self.owner.is_some()
+    }
+    pub(crate) fn confirms_touch(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|p| p.action_receipts && !p.back_only)
+    }
+    pub(crate) fn feedback_socket(&self) -> Option<u64> {
+        self.feedback_socket
     }
     pub(crate) fn tap_select(&self) -> bool {
         self.owner
@@ -428,11 +439,21 @@ impl Session {
     pub(crate) fn touch(&mut self, point: Option<(f32, f32, bool)>, wheel: Option<i32>) {
         self.contact(point, wheel, None);
     }
+    #[cfg(test)]
     pub(crate) fn contact(
         &mut self,
         point: Option<(f32, f32, bool)>,
         wheel: Option<i32>,
         held_ms: Option<u32>,
+    ) {
+        self.contact_from(point, wheel, held_ms, None);
+    }
+    pub(crate) fn contact_from(
+        &mut self,
+        point: Option<(f32, f32, bool)>,
+        wheel: Option<i32>,
+        held_ms: Option<u32>,
+        socket: Option<u64>,
     ) {
         if !self.active() || self.back_only() {
             return;
@@ -444,6 +465,7 @@ impl Session {
         if let Some(w) = wheel {
             for _ in 0..w.unsigned_abs().min(5) {
                 self.push(Action {
+                    touch_socket: None,
                     kind: if w > 0 { "up" } else { "down" },
                     x: 0.,
                     y: 0.,
@@ -452,6 +474,8 @@ impl Session {
             }
         }
         let Some((x, y, down)) = point else { return };
+        // Keep the origin on the queued action, never on the shared pointer.
+        let touch_socket = socket.filter(|_| self.confirms_touch());
         let p = [x.clamp(0., 1.), y.clamp(0., 1.)];
         let landscape = matches!(self.provider, Some((_, true)))
             || self.display.is_some_and(|d| d.width > d.height);
@@ -496,6 +520,7 @@ impl Session {
                     (false, false) => ("tab_right", p),
                 };
                 self.push(Action {
+                    touch_socket,
                     kind,
                     x,
                     y,
@@ -512,6 +537,7 @@ impl Session {
                 self.finger = Some(finger);
             } else if delta.abs() >= ROW_STEP && dy.abs() > dx.abs() {
                 self.push(Action {
+                    touch_socket,
                     kind: "scroll",
                     x: 0.,
                     y: delta,
@@ -529,6 +555,7 @@ impl Session {
                 self.finger = Some(finger);
             } else if axis == 1 && dy.abs() >= 0.04 {
                 self.push(Action {
+                    touch_socket,
                     kind: "scroll",
                     x: 0.,
                     y: -dy,
@@ -536,6 +563,7 @@ impl Session {
                 });
             } else if axis == 0 && dx.abs() >= 0.05 {
                 self.push(Action {
+                    touch_socket,
                     kind: if dx > 0. { "right" } else { "left" },
                     x: 0.,
                     y: 0.,
@@ -560,6 +588,7 @@ impl Session {
                     (_, false) => "left",
                 };
                 self.push(Action {
+                    touch_socket,
                     kind,
                     x: p[0],
                     y: p[1],
@@ -582,6 +611,7 @@ impl Session {
             // Commit on release, but keep the target under the original
             // press even if a little jitter crossed into the next row.
             self.push(Action {
+                touch_socket,
                 kind: "tap",
                 x: finger.origin[0],
                 y: finger.origin[1],
@@ -772,6 +802,7 @@ impl Session {
             self.seq = self.seq.wrapping_add(1);
             self.sent = Some(now);
             self.scroll_pending = a.kind == "scroll" && self.owner.is_some();
+            self.feedback_socket = a.touch_socket;
             self.feedback = match a.kind {
                 "tap" | "accept" => Some(Cue::Select),
                 "back" => Some(Cue::Back),

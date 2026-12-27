@@ -452,7 +452,7 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, bridge: A
                 // skips old effects instead of hearing a burst on reconnect.
                 match sound {
                     Ok(event) => {
-                        if let Some(msg) = event.message(std::time::Instant::now())
+                        if let Some(msg) = touch.sound_message(event)
                             && send_frame(&mut stream, 0x1, msg.as_bytes()).await.is_err()
                         {
                             break;

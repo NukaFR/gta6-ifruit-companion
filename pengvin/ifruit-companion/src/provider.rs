@@ -232,22 +232,15 @@ pub unsafe extern "C" fn ifruit_phone_v1(
         };
         if command == 4 && pixels.is_null() && len == 0 {
             // Worker receipts never acquire a surface or deliver input.
-            let cue = bridge
-                .handset
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .confirm_dispatch(
+            return u64::from(bridge.confirm_menu(|menu| {
+                menu.confirm_dispatch(
                     (id as u64 >> 32) as i32,
                     id as u32,
                     (revision >> 32) as u32,
                     revision as u32,
                     Instant::now(),
-                );
-            if let Some(cue) = cue {
-                bridge.phone_sound(cue);
-                return 1;
-            }
-            return 0;
+                )
+            }));
         }
         let Ok(mut surface) = bridge.surface.lock() else {
             return 0;

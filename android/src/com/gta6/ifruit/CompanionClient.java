@@ -110,6 +110,7 @@ public final class CompanionClient {
         public boolean touch;
         public boolean viewOnly;
         public boolean menuTouch;
+        boolean confirmTouch;
         public boolean tapSelect;
         public boolean swipePages;
         public boolean backOnly;
@@ -190,6 +191,7 @@ public final class CompanionClient {
                     && !stowing && !camera && !viewOnly && !backOnly;
             // Paging describes an existing menu gesture. It never grants buttons
             // and can coexist with tap-to-select on a paged list.
+            confirmTouch &= ws && batchInput && currentPage && menuTouch && touch && !managedApp;
             swipePages &= currentPage && menuTouch && touch && !managedApp && appControls == 0;
             if (!currentPage || (!managedApp && !(menuTouch && !tapSelect))) appControls = 0;
             if (viewOnly) touch = menuTouch = managedApp = false;
@@ -288,6 +290,7 @@ public final class CompanionClient {
         s.headerAuth = o.optBoolean("header_auth", false);
         s.viewOnly = o.optBoolean("view_only", false);
         s.touch = o.optBoolean("touch", false);
+        s.confirmTouch = Boolean.TRUE.equals(o.opt("confirm_touch"));
         s.menuTouch = o.optBoolean("menu_touch", false);
         s.tapSelect = o.optBoolean("tap_select", false);
         s.swipePages = Boolean.TRUE.equals(o.opt("swipe_pages"));

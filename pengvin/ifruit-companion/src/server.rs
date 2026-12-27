@@ -400,6 +400,7 @@ pub struct StatusSnapshot {
     pub touch: bool,
     pub view_only: bool,
     pub menu_touch: bool,
+    pub confirm_touch: bool,
     pub tap_select: bool,
     pub swipe_pages: bool,
     pub back_only: bool,
@@ -528,6 +529,7 @@ impl Bridge {
             touch: false,
             view_only: false,
             menu_touch: false,
+            confirm_touch: false,
             tap_select: false,
             swipe_pages: false,
             back_only: false,
@@ -700,22 +702,24 @@ impl Bridge {
         // as switch_route. Two consecutive apps can have identical flags.
         let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(unix)]
-        let (menu_touch, tap_select, swipe_pages, back_only, key_capture) = if self.menu_ready() {
-            let menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
-            let active = menu.active() && self.page_visible(&menu, pending.route());
-            (
-                active,
-                active && menu.tap_select(),
-                active && !pending.call_only && menu.swipe_pages(),
-                active && menu.back_only(),
-                active && menu.key_capture(),
-            )
-        } else {
-            (false, false, false, false, false)
-        };
+        let (menu_touch, tap_select, swipe_pages, back_only, key_capture, confirm_touch) =
+            if self.menu_ready() {
+                let menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
+                let active = menu.active() && self.page_visible(&menu, pending.route());
+                (
+                    active,
+                    active && menu.tap_select(),
+                    active && !pending.call_only && menu.swipe_pages(),
+                    active && menu.back_only(),
+                    active && menu.key_capture(),
+                    active && !pending.call_only && menu.confirms_touch(),
+                )
+            } else {
+                (false, false, false, false, false, false)
+            };
         #[cfg(windows)]
-        let (menu_touch, tap_select, swipe_pages, back_only, key_capture) =
-            (false, false, false, false, false);
+        let (menu_touch, tap_select, swipe_pages, back_only, key_capture, confirm_touch) =
+            (false, false, false, false, false, false);
         let app = self.app_screen.load(Ordering::Acquire);
         #[cfg(unix)]
         let managed_app = app
@@ -758,6 +762,7 @@ impl Bridge {
                 && self.third_person_hooked.load(Ordering::Relaxed),
             stowing,
             menu_touch,
+            confirm_touch,
             tap_select,
             swipe_pages: swipe_pages && visible && viewer && !camera && !cell_cam && !stowing,
             back_only,
@@ -841,6 +846,7 @@ impl Bridge {
             "touch": snap.touch,
             "view_only": snap.view_only,
             "menu_touch": snap.menu_touch,
+            "confirm_touch": snap.confirm_touch,
             "tap_select": snap.tap_select,
             "swipe_pages": snap.swipe_pages,
             "back_only": snap.back_only,
@@ -1882,6 +1888,10 @@ impl<'a> TouchSession<'a> {
         }
     }
 
+    pub(crate) fn sound_message(&self, event: crate::cues::Sound) -> Option<String> {
+        event.message_for(Instant::now(), Some(self.id))
+    }
+
     pub(crate) fn send(&self, event: TouchEvent) -> CommandResult {
         apply_touch(self.bridge, Some(self), event)
     }
@@ -2149,7 +2159,7 @@ fn apply_touch(
         if let Some((_, _, down)) = point {
             *owner = down.then_some(id)
         }
-        menu.contact(point, wheel, held_ms);
+        menu.contact_from(point, wheel, held_ms, socket.map(|s| s.id));
         return Ok(Json(json!({"ok":true,"touch":true,"menu_touch":true})));
     }
     #[cfg(unix)]
@@ -3024,6 +3034,119 @@ mod tests {
         assert_eq!(
             bridge.handset_event(Some(screen), later).unwrap()["kind"],
             "back"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confirmed_touch_follows_the_visible_page_and_originating_socket() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let mut sounds = bridge.sounds.subscribe();
+        let first = TouchSession::new(&bridge);
+        let other = TouchSession::new(&bridge);
+        let screen = crate::phone_display::Display {
+            id: 11,
+            generation: 2,
+            width: 690,
+            height: 1206,
+            readable: true,
+        };
+        let publish = || assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        bridge.switch_route(Route::Attached(screen));
+        publish();
+        let tick = || bridge.handset_event(Some(screen), Instant::now()).unwrap();
+        let probe = tick();
+        let page = |receipts| {
+            bridge.acknowledge_page(
+                serde_json::from_value(json!({
+                    "app":"shop","target":11,"challenge":probe["challenge"],
+                    "revision":1,"open":true,"action_receipts":receipts
+                }))
+                .unwrap(),
+            )
+        };
+        page(false);
+        publish();
+        assert_eq!(bridge.status_json()["confirm_touch"], false);
+        page(true);
+        assert_eq!(bridge.status_json()["confirm_touch"], false);
+        publish();
+        assert_eq!(bridge.status_json()["confirm_touch"], true);
+        let route_id = Some(bridge.status_snapshot().route_id);
+        for down in [1, 0] {
+            let _ = first
+                .send(TouchEvent {
+                    x: Some(0.5),
+                    y: Some(0.5),
+                    down: Some(down),
+                    wheel: None,
+                    cancel: None,
+                    held_ms: None,
+                    route_id,
+                })
+                .unwrap();
+        }
+        // Another viewer can take the pointer while the first tap is queued.
+        let _ = other
+            .send(TouchEvent {
+                x: Some(0.3),
+                y: Some(0.6),
+                down: Some(1),
+                wheel: None,
+                cancel: None,
+                held_ms: None,
+                route_id,
+            })
+            .unwrap();
+        let tap = tick();
+        assert_eq!(tap["kind"], "tap");
+        assert!(sounds.try_recv().is_err());
+        let confirm = |seq| {
+            bridge.confirm_menu(|menu| {
+                menu.confirm_dispatch(
+                    11,
+                    probe["challenge"].as_u64().unwrap() as u32,
+                    1,
+                    seq,
+                    Instant::now(),
+                )
+            })
+        };
+        let seq = tap["seq"].as_u64().unwrap() as u32;
+        assert!(!confirm(seq + 1));
+        assert!(confirm(seq));
+        assert!(!confirm(seq));
+        let sound = sounds.try_recv().unwrap();
+        let message = |s: &TouchSession<'_>| {
+            serde_json::from_str::<Value>(&s.sound_message(sound).unwrap()).unwrap()
+        };
+        assert_eq!(message(&first)["confirmed_touch"], true);
+        assert_eq!(message(&other)["cue"], "select");
+        assert!(message(&other).get("confirmed_touch").is_none());
+        assert!(sounds.try_recv().is_err());
+
+        // A button already has local feedback. It cannot inherit the tap.
+        let mut menu = bridge.handset.lock().unwrap();
+        assert!(menu.buttons(&[Control::Button(0x1b, Duration::ZERO)], true));
+        let back = menu
+            .tick(Some(screen), Instant::now() + Duration::from_millis(47))
+            .unwrap();
+        drop(menu);
+        assert_eq!(back["kind"], "back");
+        assert!(confirm(back["seq"].as_u64().unwrap() as u32));
+        let sound = sounds.try_recv().unwrap();
+        assert!(
+            !first
+                .sound_message(sound)
+                .unwrap()
+                .contains("confirmed_touch")
+        );
+        assert!(
+            !other
+                .sound_message(sound)
+                .unwrap()
+                .contains("confirmed_touch")
         );
     }
 
