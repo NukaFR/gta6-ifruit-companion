@@ -116,3 +116,19 @@ fn all_terminal_events_prevent_end_and_ignore_late_news() {
         assert_eq!(call.end_due(t + AFTER_RING), None);
     }
 }
+
+#[test]
+fn native_caller_only_accepts_an_explicit_title_texture() {
+    assert_eq!(picture(None), Ok(0));
+    assert_eq!(picture(Some("001a3674d21708b0")), Ok(0x001a3674d21708b0));
+    for invalid in [
+        "",
+        "xyz",
+        "../texture.png",
+        "001234567890abcd1",
+        "0000000000000000",
+        "54632661c87478b8",
+    ] {
+        assert!(picture(Some(invalid)).is_err());
+    }
+}

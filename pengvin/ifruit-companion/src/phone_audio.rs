@@ -15,7 +15,9 @@ const BANK_CLEANUP: u64 = 0x8cef_1452_c8bf_afa2;
 const SOUND_CREATE: u64 = 0xea8b_dd2e_7da9_31ba;
 const SOUND_CLEANUP: u64 = 0x0640_0395_7193_92fd;
 const SOUND_PLAY: u64 = 0x8ec3_ab43_b3c1_28b2;
-const OPS: [u64; 5] = [
+const SOUND_STOP: u64 = 0x39c7_b199_5522_e6e6;
+const OPS: [u64; 6] = [
+    SOUND_STOP,
     BANK_CLEANUP,
     SOUND_CLEANUP,
     BANK_CREATE,
@@ -190,6 +192,12 @@ unsafe extern "C" fn after(user: usize, op: u64, args: *const u64, argc: u32, re
     // SAFETY: the create natives return an i32 handle. For play and cleanup
     // we read only the first non-null argument cell, even for void calls.
     let id = unsafe { cell.cast::<u32>().read_unaligned() };
+    use crate::phone_touch::observer::{sound_created, sound_stopped};
+    match (op, creation) {
+        (SOUND_CREATE, Some(c)) => sound_created(c.first, c.second, id),
+        (SOUND_CREATE | SOUND_CLEANUP | SOUND_STOP, _) => sound_stopped(id),
+        _ => {}
+    }
     let Ok(mut ledger) = shared.ledger.try_lock() else {
         // If cleanup was missed, do not trust any cached handles next time.
         shared.missed.store(true, Ordering::Release);
@@ -282,9 +290,6 @@ impl PhoneAudio {
                 continue;
             }
             let cue = played.cue();
-            if played.bank == RINGTONES && RINGS.contains(&played.name) {
-                crate::phone_touch::observer::ring(played.name);
-            }
             if let Some(host) = self.trace {
                 let kind = if cue.is_some() { "mapped" } else { "unmapped" };
                 host.log(

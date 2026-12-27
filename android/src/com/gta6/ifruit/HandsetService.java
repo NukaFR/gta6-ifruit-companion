@@ -40,6 +40,25 @@ public final class HandsetService extends Service implements WsClient.Listener {
         }
     }
 
+    // Only the service and its private call activity access this on the main thread.
+    private static HandsetService ringing;
+    static HandsetService incoming(String ticket) {
+        HandsetService s = ringing;
+        return s != null && Handset.showCall(ticket, s.nonce, now(), s.expiry, s.acted) ? s : null;
+    }
+    String displayName() { return caller; }
+    Bitmap displayPhoto() { return picture; }
+    boolean actionable() { return target != null; }
+    void respond(String ticket, String cmd) {
+        if (incoming(ticket) != this) return;
+        if ("SILENCE".equals(cmd)) {
+            acted = true;
+            stopTone();
+        } else if (actionable() && ("ANSWER".equals(cmd) || "DECLINE".equals(cmd))) {
+            reply(cmd);
+        }
+    }
+
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService writer = Executors.newSingleThreadExecutor();
     private final ExecutorService media = Executors.newSingleThreadExecutor();
@@ -272,6 +291,11 @@ public final class HandsetService extends Service implements WsClient.Listener {
     }
 
     private void updateCall(String id, String name, PhonePrompt prompt, long until, String icon, int ring) {
+        // The title may announce the ring before it finishes registering
+        // the contact. Keep one lock-screen window and honor Silence.
+        boolean identified = key.startsWith("n") && id.startsWith("g") && now() < expiry;
+        if (identified)
+            key = id;
         boolean fresh = !key.equals(id) || target != prompt;
         if (fresh) {
             endCall();
@@ -368,6 +392,19 @@ public final class HandsetService extends Service implements WsClient.Listener {
                                     .build());
             }
         }
+        if ((p == null || p.phase == PhonePrompt.Phase.RINGING) && !acted) {
+            ringing = this;
+            Intent invite = new Intent(this, IncomingCallActivity.class)
+                .setData(Uri.parse("ifruit-call://incoming/" + nonce))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+            PendingIntent openCall = PendingIntent.getActivity(this, 0, invite, PendingIntent.FLAG_IMMUTABLE);
+            b.setContentIntent(openCall);
+            // Android decides whether to launch or present a heads-up card.
+            // Never start an activity directly from the background or dismiss keyguard.
+            if (!foreground && (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent())
+                    && manager.getCurrentInterruptionFilter() == NotificationManager.INTERRUPTION_FILTER_ALL)
+                b.setFullScreenIntent(openCall, true);
+        }
         // CallStyle must itself own the foreground service on Android 12+.
         // Restoring LINK on expiry also removes this notification.
         if (Build.VERSION.SDK_INT >= 31)
@@ -461,6 +498,8 @@ public final class HandsetService extends Service implements WsClient.Listener {
     private void endCall() {
         if (key.isEmpty())
             return;
+        if (ringing == this)
+            ringing = null;
         key = nonce = caller = portrait = "";
         tone = 0;
         target = null;

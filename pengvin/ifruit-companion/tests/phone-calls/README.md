@@ -31,3 +31,9 @@ Check `.pengvin/logs/phone-calls.log` for one `MESSAGE_EVENT` with ID zero. A co
 The fixture makes one attempt per launch, including on refusal. It ignores events for other IDs. Times use milliseconds since fixture initialization. The event count is cumulative for the owned ID. For `END_REQUEST`, the count indicates whether the host accepted the request.
 
 For a separate outgoing control run, add `IFRUIT_TEST_NATIVE_DIAL=1` alongside `IFRUIT_TEST_NATIVE_CALL=1`. The fictional in-game call then starts with `DIALS=1` and the title answers it automatically. Check that the phone never identifies an incoming caller based on that `RINGS` event.
+
+### Incoming call with a game portrait
+
+In that same isolated profile, optionally set `IFRUIT_TEST_NATIVE_PICTURE=3a05722d58c81772` for the game process. On 1.0.2.1 this selects the portrait observed when calling Lucia from the game Contacts list. The fictional caller is still Harbor Test. The fixture only passes the asset ID to PengVIn's call manager. It sends nothing to Android and includes no artwork. Leave `IFRUIT_TEST_NATIVE_DIAL` unset for an incoming call.
+
+With handset alerts and full-screen access enabled, stow the phone and put the device to sleep before the seven-second timer fires. Verify that Android leaves sleep, the keyguard stays engaged and the call activity is actually visible. Compare the picture to the game, wait for the ten-second call to end, and confirm the activity and ringtone stop while the connected-device service stays on. Do not send a wake command during this check. A notification ID alone cannot verify display wake.

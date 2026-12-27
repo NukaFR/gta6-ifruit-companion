@@ -7,7 +7,12 @@ use std::time::Instant;
 static SCREEN_AT: AtomicU64 = AtomicU64::new(0);
 static SCREEN: AtomicU64 = AtomicU64::new(0);
 static PROVIDER: AtomicU64 = AtomicU64::new(0);
-static TONE: AtomicU64 = AtomicU64::new(0);
+static TONE: Mutex<Ring> = Mutex::new(Ring {
+    handle: None,
+    packed: 0,
+});
+static TRACE: AtomicBool = AtomicBool::new(false);
+static REGISTRY: AtomicBool = AtomicBool::new(false);
 static LABELS: AtomicBool = AtomicBool::new(false);
 static HISTORY: Mutex<(u64, Vec<(u32, u32)>)> = Mutex::new((0, Vec::new()));
 
@@ -32,6 +37,14 @@ fn registered(name: u32, obj: u64) {
     if !ptr_ok(obj) {
         return;
     }
+    if TRACE.load(Ordering::Relaxed)
+        && matches!(name, 0xdd4396c6 | 0x82ea56e5 | 0x5af9e133 | 0xc863ac9e)
+    {
+        log_msg(&format!(
+            "iFruit handset UI {name:08x} class={:08x}",
+            class(obj)
+        ));
+    }
     match name {
         0xdd4396c6 => {
             SCREEN_AT.store(now_us(), Ordering::Release);
@@ -55,7 +68,7 @@ fn removed(obj: u64) {
             .compare_exchange(obj, 0, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok()
         {
-            TONE.store(0, Ordering::Release);
+            *active_ring() = Ring::default();
         }
         let _ = PROVIDER.compare_exchange(obj, 0, Ordering::AcqRel, Ordering::Relaxed);
     }
@@ -89,23 +102,78 @@ const RINGS: [u32; 10] = [
     0x5f82227d, 0x1aac98d3, 0x40cce513, 0xa8503420, 0x969790af, 0x55960ea5, 0x843aebee, 0xc53dedf7,
     0xb3064988, 0x21752790,
 ];
-pub(crate) fn ring(cue: u32) {
-    if let Some(n) = RINGS.iter().position(|&x| x == cue) {
-        TONE.store((now_us() << 8) | (n + 1) as u64, Ordering::Release);
+// The game can leave UiCallScreen registered after hanging up. Bind the
+// ringtone to the returned sound handle. A late cleanup must not cancel a
+// new call. Never hold this lock while reading title memory or calling it.
+#[derive(Default)]
+struct Ring {
+    handle: Option<u32>,
+    packed: u64,
+}
+impl Ring {
+    fn created(&mut self, bank: u32, cue: u32, id: u32, at: u64) {
+        self.stop(id);
+        if bank == 4
+            && id <= i32::MAX as u32
+            && let Some(n) = RINGS.iter().position(|&x| x == cue)
+        {
+            self.handle = Some(id);
+            self.packed = (at << 8) | (n + 1) as u64;
+        }
+    }
+    fn stop(&mut self, id: u32) {
+        if self.handle == Some(id) {
+            *self = Self::default();
+        }
+    }
+    fn live(&self, registered: u64, now: u64) -> Option<u8> {
+        live_tone(self.packed, registered, now)
+    }
+}
+fn active_ring() -> std::sync::MutexGuard<'static, Ring> {
+    TONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+pub(crate) fn sound_created(bank: u32, cue: u32, id: u32) {
+    active_ring().created(bank, cue, id, now_us());
+    if TRACE.load(Ordering::Relaxed) && RINGS.contains(&cue) {
+        log_msg(&format!(
+            "iFruit handset sound bank={bank} cue={cue:08x} id={id}"
+        ));
+    }
+}
+pub(crate) fn sound_stopped(id: u32) {
+    let mut ring = active_ring();
+    if ring.handle == Some(id) {
+        ring.stop(id);
+        drop(ring);
+        if TRACE.load(Ordering::Relaxed) {
+            log_msg("iFruit handset ringtone retired");
+        }
     }
 }
 #[cfg(windows)]
 unsafe extern "C" fn sound(_: usize, regs: *mut Regs) {
-    // SAFETY: host provides the saved registers while this callback runs.
-    let Some(r) = (unsafe { regs.as_ref() }) else {
-        return;
-    };
-    let a = args(r.rcx);
-    if u32_at(a) == 4 {
-        ring(u32_at(a.wrapping_add(8)));
+    // SAFETY: at the checked return from sound creation, RSI still owns
+    // the argument cells and EAX is the result, before any aliased write.
+    if let Some(r) = unsafe { regs.as_ref() } {
+        let a = args(r.rsi);
+        sound_created(u32_at(a), u32_at(a.wrapping_add(8)), r.rax as u32);
+    }
+}
+#[cfg(windows)]
+unsafe extern "C" fn stop(_: usize, regs: *mut Regs) {
+    // SAFETY: checked prologue, same argument layout as unregister.
+    if let Some(r) = unsafe { regs.as_ref() }
+        && let Some(id) = copy::<4>(args(r.rcx))
+    {
+        sound_stopped(u32::from_le_bytes(id));
     }
 }
 pub(super) fn install(host: Host, base: usize) {
+    TRACE.store(
+        std::env::var_os("IFRUIT_TRACE_PHONE_CUES").is_some_and(|v| v == "1"),
+        Ordering::Relaxed,
+    );
     let matches = |rva: usize, expected: &[u8]| {
         let mut bytes = vec![0; expected.len()];
         host.memory().read(base + rva, &mut bytes) && bytes == expected
@@ -133,13 +201,29 @@ pub(super) fn install(host: Host, base: usize) {
             && matches(0x3756770, &[0x48, 0x8b, 0x41, 0x08, 0xc5, 0xf8, 0x57, 0xc0]),
         Ordering::Release,
     );
+    REGISTRY.store(
+        LABELS.load(Ordering::Acquire)
+            && matches(
+                0x1540fd0,
+                &[
+                    0x56, 0x48, 0x83, 0xec, 0x30, 0x85, 0xc9, 0x0f, 0x84, 0x8d, 0, 0, 0, 0x89, 0xce,
+                ],
+            ),
+        Ordering::Release,
+    );
     #[cfg(windows)]
     let watching = {
         // VISE owns the five-byte function prologue. Its original path
         // rejoins after push rsi / sub rsp,0x30 with rcx still intact.
         const ENTRY: [u8; 7] = [0x83, 0x79, 0x10, 0, 0x48, 0x89, 0xce];
         let stage = |at: usize, tail: &[u8], cb: pengvin_mod::hooks::HookCallback| {
-            let at = at + 5;
+            // The one-argument sound handlers save one extra register.
+            let at = at
+                + if matches!(at, 0x4bf2340 | 0x4bf1f70) {
+                    6
+                } else {
+                    5
+                };
             let full = [&ENTRY[..], tail].concat();
             // SAFETY: the next seven bytes are whole non-relative instructions. The
             // conditional jump is checked for identification but never displaced.
@@ -151,7 +235,15 @@ pub(super) fn install(host: Host, base: usize) {
         };
         let watching = stage(0x44ce460, &[0x78, 0x7f], unregister)
             && stage(0x44ccee0, &[15, 136, 137, 0, 0, 0], register);
-        watching && stage(0x4bf1fc0, &[15, 136, 149, 0, 0, 0], sound)
+        // The first two instructions load the result cell and sign-extend
+        // EAX. Check both sides of the call and leave the store in place.
+        const RESULT: [u8; 6] = [0x48, 0x8b, 0x4e, 0x08, 0x48, 0x98];
+        watching
+            && stage(0x4bf2340, &[0x78, 0x2a], stop)
+            && stage(0x4bf1f70, &[0x78, 0x27], stop)
+            && matches(0x4bf2046, &[0xe8,0x75,0xc9,1,0,0x48,0x8b,0x4e,8,0x48,0x98,0x48,0x89,1])
+            // SAFETY: complete non-relative instructions, aligned frame and preserved RAX.
+            && unsafe { host.hooks().stage_entry(base + 0x4bf204b, &RESULT, Some(sound), None, 0, Some(&HOOK_GATE)) }
     };
     #[cfg(unix)]
     let watching = "native-watch";
@@ -172,21 +264,39 @@ fn label(id: u32) -> Option<String> {
         0x37580d0,
         &[(&mut selector as *mut u64) as u64, id.into(), 1, 0],
     );
+    let ptr = if ptr_ok(entry) && u64_at(u64_at(entry).wrapping_add(8)) == base + 0x3756770 {
+        u64_at(entry + 8)
+    } else {
+        0
+    };
+    // PengVIn reserves 0x5065xxxx for phone labels and supplies them
+    // through CText::Get, outside the retail string table. Check the
+    // instructions beyond its seven-byte entry and the find-entry call.
+    #[cfg(unix)]
+    let ptr = if ptr == 0
+        && id >> 16 == 0x5065
+        && copy::<10>(base + 0x375d287)
+            == Some([0x45, 0x31, 0xc9, 0x31, 0xf6, 0xe8, 0x3f, 0xae, 0xff, 0xff])
+    {
+        call_rva(
+            0x375d280,
+            &[(&mut selector as *mut u64) as u64, id.into(), 1],
+        )
+    } else {
+        ptr
+    };
     let mut bytes = [0u8; 512];
     let mut count = 0;
-    if ptr_ok(entry) && u64_at(u64_at(entry).wrapping_add(8)) == base + 0x3756770 {
-        let ptr = u64_at(entry + 8);
-        if (0x10000..(1 << 47)).contains(&ptr) {
-            while count < bytes.len() {
-                let Some(part) = copy::<16>(ptr + count as u64) else {
-                    break;
-                };
-                let n = part.iter().position(|&b| b == 0).unwrap_or(part.len());
-                bytes[count..count + n].copy_from_slice(&part[..n]);
-                count += n;
-                if n < 16 {
-                    break;
-                }
+    if (0x10000..(1 << 47)).contains(&ptr) {
+        while count < bytes.len() {
+            let Some(part) = copy::<16>(ptr + count as u64) else {
+                break;
+            };
+            let n = part.iter().position(|&b| b == 0).unwrap_or(part.len());
+            bytes[count..count + n].copy_from_slice(&part[..n]);
+            count += n;
+            if n < 16 {
+                break;
             }
         }
     }
@@ -229,11 +339,55 @@ fn items(list: u64) -> Option<Vec<u64>> {
         })
         .collect()
 }
-fn message() -> Option<(u32, String, String)> {
-    let provider = PROVIDER.load(Ordering::Acquire);
-    if provider == 0 || class(provider) != 0x16978fa7 {
+// The title compacts the script heap after registration. Its UI registry
+// keeps a collector number, not a permanent object pointer. See PengVIn
+// pengvin-runtime/src/phone/title.rs (1.0.2.1). Resolve on the game thread.
+fn registered_holder(group: &[u8; 400], name: u32) -> Option<u64> {
+    for (tag, slot) in group[..16].iter().zip(group[16..].as_chunks::<24>().0) {
+        if tag & 0x80 == 0 && slot[..4] == name.to_le_bytes() {
+            let holder = u64::from_le_bytes(slot[8..16].try_into().ok()?);
+            if ptr_ok(holder) {
+                return Some(holder);
+            }
+        }
+    }
+    None
+}
+fn registered_number(base: u64, name: u32) -> Option<u32> {
+    let table = base + 0x9e24948;
+    let groups = u32_at(table);
+    let start = u64_at(table + 8);
+    if !ptr_ok(start) || !(1..=64).contains(&groups) {
         return None;
     }
+    for i in 0..groups {
+        let group = copy::<400>(start + u64::from(i) * 400)?;
+        if let Some(holder) = registered_holder(&group, name) {
+            let n = u32_at(holder + 0x4c0);
+            return (n != 0).then_some(n);
+        }
+    }
+    None
+}
+fn live_object(name: u32, expected: u32, previous: &AtomicU64) -> Option<(u64, u64)> {
+    let saved = previous.load(Ordering::Acquire);
+    if REGISTRY.load(Ordering::Acquire) {
+        let base = base_addr() as u64;
+        let lock = base + 0xaad44e0;
+        call_rva(0x4b40, &[lock]);
+        let number = registered_number(base, name);
+        call_rva(0x4d9dab0, &[lock]);
+        if let Some(number) = number {
+            let obj = call_rva(0x1540fd0, &[u64::from(number)]);
+            if ptr_ok(obj) && class(obj) == expected {
+                return Some((obj, u64::from(number)));
+            }
+        }
+    }
+    (ptr_ok(saved) && class(saved) == expected).then_some((saved, saved))
+}
+fn message() -> Option<(u32, String, String)> {
+    let (provider, sequence) = live_object(0x82ea56e5, 0x16978fa7, &PROVIDER)?;
     let list = items(u64_at(provider + 40))?;
     let mut history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
     let mut current = Vec::new();
@@ -255,7 +409,7 @@ fn message() -> Option<(u32, String, String)> {
             _ => continue,
         };
         current.push((uid, hash));
-        if history.0 != provider || history.1.contains(&(uid, hash)) {
+        if history.0 != sequence || history.1.contains(&(uid, hash)) {
             continue;
         }
         let name = match u32_at(obj + 20) {
@@ -270,7 +424,7 @@ fn message() -> Option<(u32, String, String)> {
             ));
         }
     }
-    *history = (provider, current);
+    *history = (sequence, current);
     result
 }
 fn live_tone(tone: u64, registered: u64, now: u64) -> Option<u8> {
@@ -280,18 +434,37 @@ fn live_tone(tone: u64, registered: u64, now: u64) -> Option<u8> {
         && now.saturating_sub(played) <= 60_000_000)
         .then_some(tone as u8)
 }
-fn call() -> Option<Call> {
-    let obj = SCREEN.load(Ordering::Acquire);
-    if obj == 0 || class(obj) != 0x15d17818 || u8_at(obj + 88) != 0 {
+fn call(invoke: &Native<'_>) -> Option<Call> {
+    if !TRACE.load(Ordering::Relaxed) && active_ring().handle.is_none() {
         return None;
     }
-    let tone = TONE.load(Ordering::Acquire);
+    let (obj, sequence) = live_object(0xdd4396c6, 0x15d17818, &SCREEN)?;
+    if TRACE.load(Ordering::Relaxed) {
+        // Diagnostics include only game asset keys, never a message or caller name.
+        static LAST: Mutex<Option<(u32, u64)>> = Mutex::new(None);
+        let key = (reference(u64_at(obj + 56)), u64_at(obj + 72));
+        let changed = LAST.lock().unwrap_or_else(|e| e.into_inner()).replace(key) != Some(key);
+        if changed {
+            let resolved = label(key.0).is_some();
+            log_msg(&format!(
+                "iFruit handset contact label={:08x} resolved={resolved} texture={:016x}",
+                key.0, key.1
+            ));
+        }
+    }
+    if copy::<1>(obj + 88)?[0] != 0 {
+        return None;
+    }
     // Only a matching player ringtone marks an incoming call. Never ring on
     // an outgoing call, a ringtone preview by itself or a nearby NPC's phone.
-    let tone = live_tone(tone, SCREEN_AT.load(Ordering::Acquire), now_us())?;
+    let tone = active_ring().live(SCREEN_AT.load(Ordering::Acquire), now_us())?;
+    let ped = invoke(0x6471f11ff69d8a77, &[])?;
+    if invoke(0xa0567ffc02a30d36, &ped)?[0] as u32 != 15 {
+        return None;
+    }
     let name = label(reference(u64_at(obj + 56))).unwrap_or_else(|| "iFruit".into());
     Some(Call {
-        object: obj,
+        object: sequence,
         icon: u64_at(obj + 72),
         name,
         tone,
@@ -321,7 +494,9 @@ pub(crate) fn sample(bridge: &Bridge, playing: bool, invoke: &Native<'_>) {
         return;
     }
     if playing {
-        bridge.events.update(now, call(), message(), drive(invoke));
+        bridge
+            .events
+            .update(now, call(invoke), message(), drive(invoke));
     } else {
         bridge.events.update(now, None, None, None);
     }
@@ -331,6 +506,22 @@ pub(crate) fn sample(bridge: &Bridge, playing: bool, invoke: &Native<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_ignores_vacant_entries_and_selects_named_holder() {
+        let name = 0xdd4396c6u32;
+        let mut group = [0u8; 400];
+        for (i, holder) in [(0, 0x18000u64), (15, 0x20000)] {
+            let base = 16 + 24 * i;
+            group[base..base + 4].copy_from_slice(&name.to_le_bytes());
+            group[base + 8..base + 16].copy_from_slice(&holder.to_le_bytes());
+        }
+        group[0] = 0xff;
+        assert_eq!(registered_holder(&group, name), Some(0x20000));
+        group[15] = 0x80;
+        assert_eq!(registered_holder(&group, name), None);
+        assert_eq!(registered_holder(&group, 0x82ea56e5), None);
+    }
 
     #[test]
     fn driving_is_optional_and_only_enabled_in_a_vehicle() {
@@ -357,6 +548,33 @@ mod tests {
             };
             assert_eq!(drive(&handler), result);
         }
+    }
+
+    #[test]
+    fn ringtone_lifetime_tracks_the_matching_sound_even_with_a_persistent_screen() {
+        let mut ring = Ring::default();
+        ring.created(4, RINGS[1], u32::MAX, 100);
+        assert_eq!(ring.live(10, 200), None);
+        ring.created(4, RINGS[1], 17, 300);
+        assert_eq!(ring.live(10, 400), Some(2));
+        ring.created(8, RINGS[0], 19, 500);
+        ring.stop(19);
+        assert_eq!(ring.live(10, 600), Some(2));
+        ring.stop(17);
+        assert_eq!(ring.live(10, 700), None);
+        ring.created(4, RINGS[5], 18, 800);
+        ring.created(9, 0x12345678, 18, 900);
+        assert_eq!(ring.live(10, 1000), None);
+    }
+
+    #[test]
+    fn replacing_a_ring_ignores_late_cleanup_of_the_previous_handle() {
+        let mut ring = Ring::default();
+        ring.created(4, RINGS[4], 12, 100);
+        ring.created(4, RINGS[9], 13, 200);
+        ring.stop(12);
+        assert_eq!(ring.live(10, 300), Some(10));
+        assert_eq!(ring.live(10, 61_000_000), None);
     }
 
     #[test]

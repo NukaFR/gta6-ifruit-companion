@@ -12,6 +12,9 @@ pub mod hooks {
         pub rcx: u64,
         pub rdx: u64,
         pub r8: u64,
+        pub r9: u64,
+        pub rax: u64,
+        pub rsi: u64,
     }
 
     pub type HookCallback = unsafe extern "C" fn(usize, *mut Regs);
@@ -53,7 +56,7 @@ impl Memory {
     }
 }
 
-const HOOK_COUNT: usize = 9;
+const HOOK_COUNT: usize = 11;
 static CALLBACKS: [OnceLock<HookCallback>; HOOK_COUNT] = [const { OnceLock::new() }; HOOK_COUNT];
 static GATE: OnceLock<&'static AtomicU64> = OnceLock::new();
 
@@ -72,7 +75,7 @@ extern "system" fn ifruit_touch_dispatch(index: usize, regs: *mut Regs) {
 
 std::arch::global_asm!(r#"
     .text
-    .macro ifruit_stub number, frame=0xa8
+    .macro ifruit_stub number, frame=0xb8
     .global ifruit_touch_entry\number
     .seh_proc ifruit_touch_entry\number
 ifruit_touch_entry\number:
@@ -83,12 +86,14 @@ ifruit_touch_entry\number:
     mov [rsp + 0x28], rdx
     mov [rsp + 0x30], r8
     mov [rsp + 0x38], r9
-    movdqu [rsp + 0x40], xmm0
-    movdqu [rsp + 0x50], xmm1
-    movdqu [rsp + 0x60], xmm2
-    movdqu [rsp + 0x70], xmm3
-    movdqu [rsp + 0x80], xmm4
-    movdqu [rsp + 0x90], xmm5
+    mov [rsp + 0x40], rax
+    mov [rsp + 0x48], rsi
+    movdqu [rsp + 0x50], xmm0
+    movdqu [rsp + 0x60], xmm1
+    movdqu [rsp + 0x70], xmm2
+    movdqu [rsp + 0x80], xmm3
+    movdqu [rsp + 0x90], xmm4
+    movdqu [rsp + 0xa0], xmm5
     lea rdx, [rsp + 0x20]
     mov ecx, \number
     call ifruit_touch_dispatch
@@ -96,12 +101,13 @@ ifruit_touch_entry\number:
     mov rdx, [rsp + 0x28]
     mov r8,  [rsp + 0x30]
     mov r9,  [rsp + 0x38]
-    movdqu xmm0, [rsp + 0x40]
-    movdqu xmm1, [rsp + 0x50]
-    movdqu xmm2, [rsp + 0x60]
-    movdqu xmm3, [rsp + 0x70]
-    movdqu xmm4, [rsp + 0x80]
-    movdqu xmm5, [rsp + 0x90]
+    mov rax, [rsp + 0x40]
+    movdqu xmm0, [rsp + 0x50]
+    movdqu xmm1, [rsp + 0x60]
+    movdqu xmm2, [rsp + 0x70]
+    movdqu xmm3, [rsp + 0x80]
+    movdqu xmm4, [rsp + 0x90]
+    movdqu xmm5, [rsp + 0xa0]
     add rsp, \frame
     jmp qword ptr [rip + IFRUIT_ORIGINALS + 8 * \number]
     .seh_endproc
@@ -113,9 +119,11 @@ ifruit_touch_entry\number:
     ifruit_stub 4
     ifruit_stub 5
     # Observers enter after the function prologue, with rsp already aligned.
-    ifruit_stub 6, 0xa0
-    ifruit_stub 7, 0xa0
-    ifruit_stub 8, 0xa0
+    ifruit_stub 6, 0xb0
+    ifruit_stub 7, 0xb0
+    ifruit_stub 8, 0xb0
+    ifruit_stub 9, 0xb0
+    ifruit_stub 10, 0xb0
 "#);
 
 unsafe extern "system" {
@@ -128,6 +136,8 @@ unsafe extern "system" {
     fn ifruit_touch_entry6();
     fn ifruit_touch_entry7();
     fn ifruit_touch_entry8();
+    fn ifruit_touch_entry9();
+    fn ifruit_touch_entry10();
 }
 
 pub struct Hooks;
@@ -140,7 +150,8 @@ impl Hooks {
         let _ = GATE.set(gate);
         let entries = [ifruit_touch_entry0, ifruit_touch_entry1, ifruit_touch_entry2,
             ifruit_touch_entry3, ifruit_touch_entry4, ifruit_touch_entry5,
-            ifruit_touch_entry6, ifruit_touch_entry7, ifruit_touch_entry8];
+            ifruit_touch_entry6, ifruit_touch_entry7, ifruit_touch_entry8,
+            ifruit_touch_entry9, ifruit_touch_entry10];
         let Some(index) = CALLBACKS.iter().position(|entry| entry.set(callback).is_ok()) else {
             return false;
         };

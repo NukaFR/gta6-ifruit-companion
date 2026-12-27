@@ -3,6 +3,10 @@ package com.gta6.ifruit;
 /** Pure handset policies. Gyro inputs are angular deltas in radians. */
 final class Handset {
     private static final String[] ARROWS = {"↑", "↗", "→", "↘", "↓", "↙", "←", "↖"};
+    static boolean showCall(String ticket, String current, long now, long expires, boolean acted) {
+        return !acted && now < expires && !current.isEmpty() && current.equals(ticket);
+    }
+
     static String direction(double degrees) {
         if (!Double.isFinite(degrees))
             return "";

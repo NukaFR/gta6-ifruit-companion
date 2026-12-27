@@ -345,7 +345,9 @@
                 <CheckBox android:id="@+id/chkHaptics" style="@style/Preference" android:text="Haptic feedback"/>
                 <CheckBox android:id="@+id/chkSounds" style="@style/Preference" android:text="Phone sounds"/>
                 <CheckBox android:id="@+id/chkHandset" style="@style/Preference" android:text="Lock screen calls, texts and driving directions"/>
-                <TextView style="@style/Hint" android:text="Keep a connection to the game in the background. Android controls what shows while locked. Stop from the notification."/>
+                <TextView style="@style/Hint" android:text="Incoming game calls can wake the screen and show the caller and picture over the lock screen. Messages use Android privacy settings. Stop from the notification."/>
+                <Button android:id="@+id/btnCallScreen" style="@style/Action" android:layout_width="match_parent"
+                    android:layout_weight="0" android:layout_marginTop="4dp" android:text="Allow full-screen game calls"/>
                 <CheckBox android:id="@+id/chkSmooth" style="@style/Preference" android:text="Stabilize gyro camera"/>
                 <CheckBox android:id="@+id/chkOverlay" style="@style/Preference" android:text="Show touch hints"/>
                 <CheckBox android:id="@+id/chkLockPortrait" style="@style/Preference" android:text="Lock portrait orientation"/>

@@ -269,6 +269,18 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         hints = findViewById(R.id.chkOverlay);
         portrait = findViewById(R.id.chkLockPortrait);
         handset = findViewById(R.id.chkHandset);
+        handset.setOnCheckedChangeListener((button, checked) -> callAccess());
+        findViewById(R.id.btnCallScreen).setOnClickListener(v -> {
+            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                try {
+                    startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                            android.net.Uri.parse("package:" + getPackageName())));
+                } catch (android.content.ActivityNotFoundException | SecurityException missing) {
+                    android.widget.Toast.makeText(this, "Open Settings → Special app access → Full screen alerts",
+                            android.widget.Toast.LENGTH_LONG).show();
+                }
+            }
+        });
         smooth = findViewById(R.id.chkSmooth);
         phoneWeaponChk = findViewById(R.id.chkPhoneWeapon);
         connect = findViewById(R.id.connectBtn);
@@ -546,9 +558,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         setupMsg.setVisibility(View.VISIBLE);
     }
 
+    private void callAccess() {
+        boolean needsAccess = handset.isChecked() && android.os.Build.VERSION.SDK_INT >= 34
+                && !getSystemService(android.app.NotificationManager.class).canUseFullScreenIntent();
+        findViewById(R.id.btnCallScreen).setVisibility(needsAccess ? View.VISIBLE : View.GONE);
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        callAccess();
         HandsetService.foreground = true;
         if (prefs.getBoolean("handset", false)) HandsetService.connect(this);
         driveTick.run();

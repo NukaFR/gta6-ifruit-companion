@@ -120,7 +120,20 @@ impl Run {
     }
 }
 
+fn picture(value: Option<&str>) -> Result<u64, String> {
+    let Some(value) = value else { return Ok(0) };
+    u64::from_str_radix(value, 16)
+        .ok()
+        .filter(|key| {
+            value.len() == 16
+                && value.bytes().all(|c| c.is_ascii_hexdigit())
+                && !matches!(*key, 0 | 0x54632661c87478b8)
+        })
+        .ok_or_else(|| "expected a 16-digit contact texture key".to_owned())
+}
+
 struct Fixture {
+    picture: u64,
     host: Host,
     dial: bool,
     ped: u64,
@@ -168,6 +181,7 @@ impl NativeMod for Fixture {
         if std::env::var_os("IFRUIT_TEST_NATIVE_CALL").as_deref() != Some("1".as_ref()) {
             return Err("requires IFRUIT_TEST_NATIVE_CALL=1".into());
         }
+        let picture = picture(std::env::var("IFRUIT_TEST_NATIVE_PICTURE").ok().as_deref())?;
         let n = host.natives();
         let ped = n.resolve("PLAYER::PLAYER_PED_ID").ok_or("missing player")?;
         let active = n
@@ -184,6 +198,7 @@ impl NativeMod for Fixture {
         }
         let (tx, events) = mpsc::channel();
         Ok(Self {
+            picture,
             host,
             dial: std::env::var_os("IFRUIT_TEST_NATIVE_DIAL").as_deref() == Some("1".as_ref()),
             ped,
@@ -212,6 +227,7 @@ impl NativeMod for Fixture {
                 // RINGS alone does not distinguish a ring from a dial.
                 let call = Call {
                     name: "Harbor Test",
+                    title_picture: self.picture,
                     flags: if self.dial { CallDesc::DIALS } else { 0 },
                     ..Default::default()
                 };

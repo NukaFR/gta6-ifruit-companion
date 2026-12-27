@@ -6,6 +6,11 @@ public class HandsetTest {
             throw new AssertionError();
     }
     public static void main(String[] args) {
+        check(Handset.showCall("abc", "abc", 999, 1000, false));
+        check(!Handset.showCall("abc", "abc", 1000, 1000, false));
+        check(!Handset.showCall("old", "abc", 991, 1000, false));
+        check(!Handset.showCall("", "", 991, 1000, false));
+        check(!Handset.showCall("abc", "abc", 991, 1000, true));
         // Direction must be relative to the vehicle, with wrap through north.
         check(Handset.direction(359).equals("↑"));
         check(Handset.direction(-90).equals("←"));
