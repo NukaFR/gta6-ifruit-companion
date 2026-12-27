@@ -56,7 +56,7 @@ if kind then
 end
 ```
 
-For a worker, keep the callback with its request and invoke it on the script thread when the matching result arrives. Skip it for a miss, a rejected request or a direction that did nothing. The companion picks the sound from the original input and ignores duplicates, replaced actions and receipts more than 250 ms after dispatch. Older hosts omit the callback. Multi-row scrolls still use `phone.scrolled()`.
+For a worker, keep the callback with its request and invoke it on the script thread when the matching result arrives. Skip it for a miss, a rejected request or a direction that did nothing. The companion picks the sound from the original input. It accepts one confirmation while the same page still owns the display and less than 450 ms have passed since dispatch. A new action or a page change cancels the previous receipt. Page updates cannot extend this deadline. Older hosts omit the callback. Multi-row scrolls still use `phone.scrolled()`.
 
 For a native worker running inside the same PengVIn process on Linux x86-64, `step` also returns a fifth value, a read-only receipt. Forward it with the action. After checking the original frame and hit, call `Provider::confirm_action(target, challenge, revision, action_seq)` from [the native SDK](sdk/ifruit_phone.rs) with the four numeric fields from that receipt. This avoids waiting for another script tick. If it returns false, the original script callback can still try to confirm the same action. The host accepts it at most once. The receipt grants no input or display access.
 

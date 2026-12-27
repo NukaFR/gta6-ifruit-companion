@@ -973,10 +973,7 @@ fn action_receipts_replace_redraw_guesses_only_for_opted_in_pages() {
             ),
             None
         );
-        assert_eq!(
-            s.confirm_action(&receipt, at + Duration::from_millis(251)),
-            None
-        );
+        assert_eq!(s.confirm_action(&receipt, at + TIMEOUT), None);
         assert_eq!(s.confirm_action(&receipt, at), Some(cue));
         assert_eq!(s.confirm_action(&receipt, at), None);
         assert_eq!(s.page_cue(&next, at), None);
@@ -987,4 +984,31 @@ fn action_receipts_replace_redraw_guesses_only_for_opted_in_pages() {
     receipt.action_seq += 1;
     s.cancel();
     assert_eq!(s.confirm_action(&receipt, at), None);
+}
+
+#[test]
+fn action_receipts_allow_two_slow_frames_only_while_the_same_page_is_live() {
+    for (refresh, elapsed_ms, expected) in [
+        (true, 407, Some(Cue::Back)),
+        (false, 407, None),
+        (true, 450, None),
+    ] {
+        let (mut s, challenge, now) = connected();
+        let opted = || Page {
+            action_receipts: true,
+            ..page(challenge, 1)
+        };
+        assert!(s.acknowledge(opted(), now));
+        assert!(s.buttons(&[key(0x1b)], false));
+        let sent = now + Duration::from_millis(160);
+        let action = s.tick(Some(SCREEN), sent).unwrap();
+        assert_eq!(action["kind"], "back");
+        if refresh {
+            assert!(!s.acknowledge(opted(), sent + Duration::from_millis(180)));
+        }
+        let at = sent + Duration::from_millis(elapsed_ms);
+        let confirm = |s: &mut Session| s.confirm_dispatch(SCREEN.id, challenge, 1, 1, at);
+        assert_eq!(confirm(&mut s), expected);
+        assert_eq!(confirm(&mut s), None);
+    }
 }

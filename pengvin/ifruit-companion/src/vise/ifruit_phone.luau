@@ -145,7 +145,9 @@ function API.bind(name, options)
             challenge = 0
             table.clear(inbox)
         end
-        if reply then
+        -- An action can replace a scheduled probe on a slow frame. Report
+        -- the page only after poll has checked its current token and controls.
+        if reply or (actionReceipts and #inbox > 0) then
             reply = false
             report(true)
         end

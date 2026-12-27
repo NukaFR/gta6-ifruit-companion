@@ -216,13 +216,14 @@ impl Session {
     // An emitted command alone is not evidence of a hit. Wait for the same
     // app to change its page or close it. Probes and idle redraws are silent.
     fn recent_cue(&self, now: Instant) -> Option<Cue> {
-        if self.conflict
-            || self.expired(now)
-            || now.saturating_duration_since(self.sent?) > Duration::from_millis(250)
-        {
+        let (cue, age) = self.pending_cue(now)?;
+        (age <= Duration::from_millis(250)).then_some(cue)
+    }
+    fn pending_cue(&self, now: Instant) -> Option<(Cue, Duration)> {
+        if self.conflict || self.expired(now) {
             return None;
         }
-        self.feedback
+        Some((self.feedback?, now.saturating_duration_since(self.sent?)))
     }
     // A highlight can change long before the final sprite batch arrives.
     // Accept a receipt only for the exact scroll still awaiting a result.
@@ -276,7 +277,12 @@ impl Session {
         {
             return None;
         }
-        let cue = self.recent_cue(now)?;
+        // An exact hit can take two slow frames to reach the worker.
+        // A page heartbeat keeps the owner live, never the receipt itself.
+        let (cue, age) = self.pending_cue(now)?;
+        if age >= TIMEOUT {
+            return None;
+        }
         self.feedback = None;
         Some(cue)
     }
