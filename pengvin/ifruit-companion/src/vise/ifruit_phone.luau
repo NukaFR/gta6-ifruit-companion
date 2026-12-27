@@ -50,6 +50,14 @@ function API.bind(name, options)
     local inbox, seq, age, reply = {}, 0, 0, false
     local repaint, restricted, paging, scrolling, adjusting = false, false, false, false, false
     local capturing, catalog = false, nil
+    local localOnly, moveSeq = false, 0
+    local function moved()
+        if challenge == 0 or not actionReceipts or restricted then return end
+        moveSeq += 1
+        pcall(vise.events.emit, "ifruit:page_v1", {
+            app=name, target=target, challenge=challenge, revision=revision, local_move=moveSeq,
+        })
+    end
     local scrollSeq, probeSeq = nil, nil
     local function scrolled()
         if scrollSeq == nil then return end
@@ -82,6 +90,7 @@ function API.bind(name, options)
                 swipe_values = adjusting,
                 settle_home_back = settleHomeBack,
                 action_receipts = actionReceipts or nil,
+                local_only = localOnly or nil,
                 probe_seq = probeSeq,
             })
         end
@@ -92,7 +101,7 @@ function API.bind(name, options)
         if target >= 0 then report(false) end
         target, page, challenge, seq, reply = -1, nil, 0, 0, false
         repaint, restricted, paging, scrolling, adjusting = false, false, false, false, false
-        capturing, catalog = false, nil
+        capturing, catalog, localOnly = false, nil, false
         table.clear(inbox)
     end
     local function receive(d)
@@ -111,7 +120,7 @@ function API.bind(name, options)
             end
             probeSeq = if type(d.probe_seq) == "number" then d.probe_seq else nil
             age, reply = 0, true
-        elseif challenge ~= 0 and d.challenge == challenge and d.app == name
+        elseif not localOnly and challenge ~= 0 and d.challenge == challenge and d.app == name
             and d.revision == revision and type(d.seq) == "number"
             and d.seq > seq and #inbox < 4 then
             seq = d.seq
@@ -130,7 +139,8 @@ function API.bind(name, options)
     pcall(vise.events.on, "ifruit:handset_v1", receive)
     -- A change in the available controls invalidates queued actions even
     -- when a loading screen and its menu use the same token.
-    local function poll(rt, token, backOnly, keyCapture)
+    local function poll(rt, token, backOnly, keyCapture, physical)
+        physical = physical == true
         scrollSeq = nil
         if type(rt) ~= "number" or rt < 0 or rt > 2147483647 or rt % 1 ~= 0 or token == nil then
             if target >= 0 then close() end
@@ -147,11 +157,12 @@ function API.bind(name, options)
         -- painted field changes. Never opt a chat or private editor into this bus.
         local box = if actionReceipts and not backOnly and not tapSelect
             and type(options.catalog_search) == "table" then options.catalog_search else nil
-        if target ~= rt or token ~= page or catalog ~= box or restricted ~= backOnly or paging ~= pages
+        if target ~= rt or token ~= page or catalog ~= box or localOnly ~= physical
+            or restricted ~= backOnly or paging ~= pages
             or scrolling ~= rows or adjusting ~= values or capturing ~= keyCapture then
             target, page, revision, reply = rt, token, revision + 1, true
             restricted, paging, scrolling, adjusting = backOnly, pages, rows, values
-            capturing, catalog = keyCapture, box
+            capturing, catalog, localOnly = keyCapture, box, physical
             table.clear(inbox)
         end
         age += 1
@@ -250,7 +261,7 @@ function API.bind(name, options)
         return action, confirmation(action)
     end
     return { poll = if pollReceipts then pollConfirmed else poll, close = close, step = step, needs_paint = needs_paint,
-        recent_probe = recent_probe, scrolled = scrolled }
+        recent_probe = recent_probe, scrolled = scrolled, moved = moved }
 end
 
 -- Bind once per app. After local input, step(liveTable, name, body, seconds,

@@ -2,14 +2,17 @@
 local listener, page, draws, target = nil, nil, 0, 35
 -- PengVIn keeps reporting the phone's stock ID even when the host has
 -- observed the script attaching surface 321.
-local receipts = {}
+local receipts, steps = {}, 0
 local reported = 35
 local fail_rect = false
 local vise = {
     events = {
         on = function(_, f) listener = f end,
         emit = function(_, value)
-            if value.action_seq then table.insert(receipts, value) else page = value end
+            if value.local_move then
+                assert(value.target == 321 and value.challenge == 42 and value.revision == page.revision)
+                steps += 1
+            elseif value.action_seq then table.insert(receipts, value) else page = value end
         end,
     },
     native = {call = function(_, signature, id)
@@ -88,11 +91,19 @@ assert(draws == 1)
 listener({target=321, kind="probe", challenge=42, repaint=true})
 frame(false)
 assert(draws == 2 and page.open and page.challenge == 42)
+M.phone_moved()
+assert(steps == 1 and #receipts == 0)
+reported = 99
+M.phone_moved()
+assert(steps == 1)
+reported = 35
 listener({target=321, kind="probe", challenge=42})
 frame(false)
 assert(draws == 2)
 listener({target=321, kind="repaint"})
 frame(true)
+M.phone_moved()
+assert(steps == 1)
 frame(false)
 assert(draws == 2 and not page.open)
 print("Contractor idle redraw, matching probe, physical priority and target restore passed")

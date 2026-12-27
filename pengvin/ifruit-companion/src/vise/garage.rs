@@ -86,11 +86,14 @@ local function giveBack()
         &mut s,
         "local GAP = 14",
         r#"local GAP = 14
+local function highlight()
+    return if asking then tostring(yes) elseif inside then row else at[tab]
+end
 local function page()
     local level = if asking then "ask" elseif inside then "detail" else "list"
     -- Select depends on the current highlight. Row taps also depend on
     -- which part of the list was visible when the press began.
-    local focus = if asking then tostring(yes) elseif inside then row else at[tab]
+    local focus = highlight()
     return table.concat({revision, tab, level, if inside then inside.i else 0, focus, first[tab] or 1}, ":")
 end
 
@@ -167,6 +170,7 @@ end"#,
         &mut s,
         "local function buttons()",
         r#"local keys = {"back", "accept", "up", "down", "left", "right", "tab_left", "tab_right"}
+local localNavigation = false
 local function pollRemote(s, all, r)
     local waiting = layout == "splash" or layout == "loading"
     local current = if splashing() then "splash" elseif not s then "loading" else page()
@@ -175,15 +179,25 @@ local function pollRemote(s, all, r)
         handset.close()
         return
     end
-    for _, key in ipairs(keys) do
-        if Input.held(key) or Input.pressed(key) then handset.close() return end
-    end
     local shown = call("shown", "h,i32->i32", phone, 0)
     if shown ~= surface and (verified or before < 0 or shown ~= before) then
         handset.close()
         return
     end
     if shown == surface then verified = true end
+    for _, key in ipairs(keys) do
+        if Input.held(key) or Input.pressed(key) then
+            if waiting or key == "back" or key == "accept" or not handset.moved then
+                handset.close()
+            else
+                -- Keep the surface for sound during key repeats. Changing
+                -- modes retires touches on both press and release.
+                handset.poll(surface, layout, false, false, true)
+                localNavigation = true
+            end
+            return
+        end
+    end
     -- Between startup pages wait for the next paint. Polling the new token
     -- flushes old actions without discarding the live surface challenge.
     if waiting and layout ~= current then return end
@@ -325,6 +339,15 @@ local function buttons()"#,
 end
 
 local function start(dt: number)"#,
+    )?;
+    edit(
+        &mut s,
+        "    buttons()\n    if not open then return end",
+        r#"    local oldTab, oldHighlight = tab, highlight()
+    localNavigation = false
+    buttons()
+    if not open then return end
+    if localNavigation and (tab ~= oldTab or highlight() ~= oldHighlight) then handset.moved() end"#,
     )?;
     if version == 12 {
         let jump = r#"at[tab] = math.clamp(at[tab] + (if side == "right" then 8 else -8), 1, math.max(1, #s.rows))"#;

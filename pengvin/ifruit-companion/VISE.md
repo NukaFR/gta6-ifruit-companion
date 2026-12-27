@@ -72,6 +72,26 @@ For a worker, keep the callback with its request and invoke it on the script thr
 
 For a native worker running inside the same PengVIn process on Linux x86-64, `step` also returns a fifth value, a read-only receipt. Forward it with the action. After checking the original frame and hit, call `Provider::confirm_action(target, challenge, revision, action_seq)` from [the native SDK](sdk/ifruit_phone.rs) with the four numeric fields from that receipt. This avoids waiting for another script tick. If it returns false, the original script callback can still try to confirm the same action. The host accepts it at most once. The receipt grants no input or display access.
 
+### Keyboard and controller navigation
+
+When a physical direction changes a selection on a visible menu, call `phone.moved()` once after the change. This requires action receipts and a current page. It plays a navigation sound on Android without confirming a touch or vibrating the handset. Skip it for redraws, blocked moves, and actions from the handset. The Contractor uses this for its on-foot and in-car lists.
+
+If your menu suspends touch while a direction is held, use the fifth argument to `poll` on each held tick, as ViceGarage does. The SDK discards pending touches on both press and release. Keep calling `close` when the menu loses the screen. Older SDKs have no `moved` function, so keep the original fallback.
+
+```luau
+if physicalDirectionHeld then
+    if phone.moved then
+        phone.poll(target, drawnPage, false, false, true)
+    else
+        phone.close()
+    end
+    local before = selected
+    handlePhysicalDirection()
+    if phone.moved and selected ~= before then phone.moved() end
+    return
+end
+```
+
 ## Android keyboard for public catalog filters
 
 A portrait touch menu can offer a search box alongside its existing controls. Use this only for public keywords. Other VISE scripts can read submitted text on the shared handset bus. Keep private messages, credentials and personal data out of this channel.

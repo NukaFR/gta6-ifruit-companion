@@ -28,6 +28,7 @@ fn page(challenge: u32, revision: u32) -> Page {
         swipe_values: false,
         settle_home_back: false,
         action_receipts: false,
+        local_only: false,
         probe_seq: 0,
     }
 }
@@ -1195,4 +1196,65 @@ fn an_action_in_a_probe_slot_can_confirm_a_hit_after_a_slow_tick() {
     assert_eq!(confirm(&mut s), Some(Cue::Select));
     assert_eq!(confirm(&mut s), None);
     assert!(s.tick(Some(SCREEN), late).is_none());
+}
+
+#[test]
+fn physical_moves_are_scoped_to_live_pages_and_never_enable_input() {
+    let (mut s, challenge, now) = connected();
+    let mut event = LocalMove {
+        app: "contractor".into(),
+        target: SCREEN.id,
+        challenge,
+        revision: 1,
+        local_move: 1,
+    };
+    assert!(!s.local_move(&event)); // legacy page
+    let list = |revision, local_only| Page {
+        action_receipts: true,
+        local_only,
+        ..page(challenge, revision)
+    };
+    s.acknowledge(list(2, false), now);
+    assert!(!s.local_move(&event));
+    event.revision = 2;
+    event.target += 1;
+    assert!(!s.local_move(&event));
+    event.target = SCREEN.id;
+    event.app = "other".into();
+    assert!(!s.local_move(&event));
+    event.app = "contractor".into();
+    event.challenge += 1;
+    assert!(!s.local_move(&event));
+    event.challenge = challenge;
+    assert!(s.buttons(&[key(0x28)], false));
+    assert!(s.local_move(&event));
+    assert!(!s.local_move(&event));
+    assert_eq!(pending(&s), vec!["down"]);
+    assert!(s.acknowledge(list(3, true), now));
+    assert!(!s.active() && pending(&s).is_empty());
+    assert!(!s.buttons(&[key(0x28)], false));
+    event.revision = 3;
+    assert!(!s.local_move(&event));
+    event.local_move = 2;
+    let deadline = s.deadline;
+    assert!(s.local_move(&event));
+    assert_eq!(s.deadline, deadline);
+    assert!(s.acknowledge(list(4, false), now));
+    assert!(s.active() && pending(&s).is_empty());
+    event.local_move = 3;
+    event.revision = 5;
+    s.acknowledge(
+        Page {
+            back_only: true,
+            ..list(5, false)
+        },
+        now,
+    );
+    assert!(!s.local_move(&event));
+    event.revision = 6;
+    s.acknowledge(list(6, false), now);
+    s.deadline = Some(now);
+    assert!(!s.local_move(&event));
+    s.reset();
+    assert!(!s.local_move(&event));
 }

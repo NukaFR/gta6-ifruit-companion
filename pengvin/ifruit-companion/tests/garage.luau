@@ -2,6 +2,7 @@
 local function run(mode)
     local callbacks, reply, physical, display = {}, nil, nil, 35
     local launch, presses, lastPress = true, 0, nil
+    local steps = 0
     local moves, clicks, tappedBack = 0, {}, nil
     local function noop() end
     local function down(key) return physical == key end
@@ -10,7 +11,13 @@ local function run(mode)
             on = function(event, f) callbacks[event] = f end,
             emit = function(event, value)
                 if event == "ifruit:page_v1" then
-                    if value.action_seq then
+                    if value.local_move then
+                        assert(reply.open and reply.local_only and not reply.back_only)
+                        assert(value.target == 321 and value.challenge == 91)
+                        assert(value.revision == reply.revision and value.app == reply.app)
+                        assert(value.local_move == steps + 1)
+                        steps += 1
+                    elseif value.action_seq then
                         assert(value.target == 321 and value.challenge == 91)
                         assert(value.revision == reply.revision and value.app == reply.app)
                         if value.tap_back then tappedBack = value.action_seq end
@@ -210,7 +217,7 @@ local function run(mode)
             tick(.01)
             physical = nil
             sync()
-            assert(tab == MOD and presses == 7)
+            assert(tab == MOD and presses == 7 and steps == 1)
             send("adjust_right",nil,nil,.5,.8)
             sync()
             assert(tab == cars and lastPress.key == "open" and presses == 8)
@@ -260,10 +267,15 @@ local function run(mode)
             clicked()
             accepted = #clicks
             send("adjust_left", nil, nil, 0.5, 0.25)
+            assert(steps == 0)
             physical = "down"
             tick(.01)
+            assert(steps == 1 and reply.local_only)
+            tick(.01) -- clamped at the last detail
+            send("accept")
             physical = nil
             sync()
+            assert(steps == 1 and not reply.local_only and not asking)
             assert(presses == 2 and row == 2, "physical control lost priority")
             assert(#clicks == accepted, "a physical step confirmed a remote drag")
             send("accept")
@@ -334,6 +346,11 @@ local function run(mode)
         send("tab_right")
         physical = "down"
         tick(.01)
+        assert(steps == 1 and at[MOD] == 2)
+        tick(.01)
+        assert(steps == 2 and at[MOD] == 1)
+        tick(.01)
+        assert(steps == 3 and at[MOD] == 2)
         physical = nil
         sync()
         assert(tab == MOD and at[MOD] == 2 and presses == 1, "physical selection wins")

@@ -21,17 +21,19 @@ local function driving()
 -- INSERT CAR
 end
 local menu = driving().wrap(stock())
+local moves = 0
+local function moved() moves += 1 end
 local function press(kind, row)
     local event, index = menu.update({
         kind=kind, row=row, rows=1,
         confirm=function() receipts += 1 end,
         scrolled=function() scrolls += 1 end,
-    })
+    }, moved)
     return event, index
 end
 for _, car in {false, true} do
     menu.driving(car)
-    receipts, scrolls = 0, 0
+    receipts, scrolls, moves = 0, 0, 0
     local rows = {11, {text=12, enabled=false}, 13}
     assert(menu.open(rows))
     assert(press("accept", 2) == "blocked" and receipts == 0)
@@ -47,8 +49,21 @@ for _, car in {false, true} do
     assert(not menu.is_open() and press("back") == nil and receipts == 3)
     assert(menu.open({11}))
     assert(press("up") == nil and receipts == 3, "single-row wrap clicked")
+    pad, held = "INPUT_GAME_MENU_DOWN", 0x28
+    menu.update(nil, moved)
+    assert(moves == 0, "remote or single-row movement clicked")
+    pad, held = nil, nil
+    menu.update(nil, moved)
     assert(press("back") == "back" and receipts == 4)
     assert(menu.open(rows))
+    pad, held = "INPUT_GAME_MENU_DOWN", 0x28
+    assert(press("accept", 3) == nil and menu.highlighted() == 2)
+    assert(receipts == 4 and moves == 1, "physical movement confirmed a tap or missed its click")
+    pad, held = nil, nil
+    menu.update(nil, moved)
+    pad, held = "INPUT_GAME_MENU_UP", 0x26
+    menu.update(nil, moved)
+    assert(moves == 2 and menu.highlighted() == 1)
     pad, held = "INPUT_GAME_MENU_ACCEPT", 0x0D
     event, index = press("accept", 3)
     assert(event == "picked" and index == 1 and receipts == 4, "physical press acknowledged a remote tap")

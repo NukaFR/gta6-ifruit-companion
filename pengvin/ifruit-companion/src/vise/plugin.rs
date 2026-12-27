@@ -23,6 +23,7 @@ const RING: &str = "ifruit:ring_v1";
 enum Report {
     Page(super::Page),
     Scroll(super::session::ScrollReceipt),
+    Local(super::session::LocalMove),
     Action(super::session::ActionReceipt),
     Overlay { overlay_busy: bool },
 }
@@ -72,6 +73,17 @@ unsafe extern "C" fn page(_: usize, _: Utf8, payload: Utf8) {
                     bridge.confirm_menu(|menu| {
                         menu.confirm_action(&receipt, std::time::Instant::now())
                     });
+                }
+                Report::Local(event) => {
+                    if bridge.menu_ready()
+                        && bridge
+                            .handset
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .local_move(&event)
+                    {
+                        bridge.selection_sound();
+                    }
                 }
                 Report::Scroll(receipt) => {
                     bridge.confirm_menu(|menu| {

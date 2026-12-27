@@ -55,7 +55,7 @@ end"#,
 	local cancel_capture = action and action.capture
 	local confirm_cancel = cancel_capture and action.confirm
 	if cancel_capture then action = nil end
-	local ok, event, row = pcall(ListMenu.update, action)"#,
+	local ok, event, row = pcall(ListMenu.update, action, phone_input and SCREEN.phone_moved or nil)"#,
             )?;
         }
         "lib/contractor_screen.luau" => screen(&mut s)?,
@@ -302,6 +302,9 @@ local function owns_surface()
 	if surface == rt.id then verified = true return true end
 	return not verified and rt.was >= 0 and surface == rt.was
 end
+function M.phone_moved()
+	if polling and shown and not shown.capture and handset.moved and owns_surface() then handset.moved() end
+end
 function M.phone_action(menu, active, blocked)
 	local layout = shown or painting
 	if active == nil or active ~= app or blocked or building ~= nil or not menu.is_open()
@@ -388,7 +391,7 @@ fn driving(s: &mut String) -> Option<()> {
     edit(
         s,
         "function L.update()",
-        "function L.is_enabled(row)\n\t\treturn enabled[row] == true\n\tend\n\tfunction L.update(action)",
+        "function L.is_enabled(row)\n\t\treturn enabled[row] == true\n\tend\n\tfunction L.update(action, moved)",
     )?;
     edit(
         s,
@@ -441,18 +444,23 @@ fn driving(s: &mut String) -> Option<()> {
     }
     edit(
         s,
+        "\t\treturn nil, nil\n\tend\n\treturn L",
+        "\t\tif moved and not remote and before ~= highlight then pcall(moved) end\n\t\treturn nil, nil\n\tend\n\treturn L",
+    )?;
+    edit(
+        s,
         "function W.update()",
-        "W.ifruit_v1 = game_list.ifruit_list_v1 == true\n\tfunction W.is_enabled(row)\n\t\treturn now.is_enabled(row)\n\tend\n\tfunction W.changing()\n\t\treturn now ~= want\n\tend\n\tfunction W.update(action)",
+        "W.ifruit_v1 = game_list.ifruit_list_v1 == true\n\tfunction W.is_enabled(row)\n\t\treturn now.is_enabled(row)\n\tend\n\tfunction W.changing()\n\t\treturn now ~= want\n\tend\n\tfunction W.update(action, moved)",
     )?;
     edit(
         s,
         "local event, row = game_list.update()",
-        "local event, row = game_list.update(now == game_list and action or nil)",
+        "local event, row = game_list.update(now == game_list and action or nil, now == game_list and moved or nil)",
     )?;
     edit(
         s,
         "event, row = car.update()",
-        "event, row = car.update(action)",
+        "event, row = car.update(action, moved)",
     )?;
     Some(())
 }
@@ -464,7 +472,7 @@ fn game_list(s: &mut String) -> Option<()> {
     edit(
         s,
         "function ListMenu.update(): (string?, number?)",
-        "ListMenu.ifruit_list_v1 = true\nfunction ListMenu.update(action: {kind: string, row: number?, rows: number?, scrolled: (() -> ())?, confirm: (() -> ())?}?): (string?, number?)",
+        "ListMenu.ifruit_list_v1 = true\nfunction ListMenu.update(action: {kind: string, row: number?, rows: number?, scrolled: (() -> ())?, confirm: (() -> ())?}?, on_move: (() -> ())?): (string?, number?)",
     )?;
     edit(
         s,
@@ -491,9 +499,11 @@ fn game_list(s: &mut String) -> Option<()> {
     edit(
         s,
         "if is_open and sync_in > 0 then",
-        r#"if remote and action and action.confirm then
-        local moved = (pressed[UP] or pressed[DOWN]) and before ~= highlight
+        r#"local moved = (pressed[UP] or pressed[DOWN]) and before ~= highlight
+    if remote and action and action.confirm then
         if moved or event == "picked" or event == "back" then action.confirm() end
+    elseif not remote and moved and not event and on_move then
+        pcall(on_move)
     end
     if remote and is_open then sync_in = 1 end
     if is_open and sync_in > 0 then"#,

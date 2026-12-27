@@ -53,7 +53,19 @@ pub(crate) struct Page {
     #[serde(default)]
     action_receipts: bool,
     #[serde(default)]
+    local_only: bool,
+    #[serde(default)]
     probe_seq: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LocalMove {
+    app: String,
+    target: i32,
+    challenge: u32,
+    revision: u32,
+    local_move: u32,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +137,7 @@ struct Finger {
 pub(crate) struct Session {
     display: Option<Display>,
     challenge: u32,
+    last_local_move: u32,
     last_probe: Option<Instant>,
     probe_seq: u32,
     answered: Option<u32>,
@@ -175,6 +188,7 @@ impl Session {
                 swipe_values: false,
                 settle_home_back: false,
                 action_receipts: false,
+                local_only: false,
                 probe_seq: 0,
             },
             now,
@@ -202,6 +216,7 @@ impl Session {
     pub(crate) fn reset(&mut self) {
         self.cancel();
         self.owner = None;
+        self.last_local_move = 0;
         self.provider = None;
         self.conflict = false;
         self.display = None;
@@ -217,10 +232,32 @@ impl Session {
         self.deadline.is_some_and(|until| now >= until)
     }
     pub(crate) fn active(&self) -> bool {
+        self.live_owner() && !self.owner.as_ref().is_some_and(|p| p.local_only)
+    }
+    fn live_owner(&self) -> bool {
         !self.conflict
             && self.rechecking.is_none()
             && (self.owner.is_some() || self.provider.is_some())
             && !self.expired(Instant::now())
+    }
+    // Physical input is sound-only. It cannot acknowledge a touch, keep
+    // a page alive or grant control while the app has suspended input.
+    pub(super) fn local_move(&mut self, event: &LocalMove) -> bool {
+        if event.local_move <= self.last_local_move
+            || !self.live_owner()
+            || !self.owner.as_ref().is_some_and(|p| {
+                p.action_receipts
+                    && !p.back_only
+                    && p.app == event.app
+                    && p.target == event.target
+                    && p.challenge == event.challenge
+                    && p.revision == event.revision
+            })
+        {
+            return false;
+        }
+        self.last_local_move = event.local_move;
+        true
     }
     pub(crate) fn requires_route(&self) -> bool {
         self.provider.is_some()
@@ -427,7 +464,7 @@ impl Session {
                     p.swipe_rows,
                     p.swipe_values,
                     p.settle_home_back,
-                    p.action_receipts,
+                    (p.action_receipts, p.local_only),
                     s.conflict,
                 )
             })
