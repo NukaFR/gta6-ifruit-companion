@@ -28,7 +28,7 @@ fn upright_slot(state: PhoneState) -> bool {
         && (0..16).contains(&state.slot)
 }
 
-fn home(state: PhoneState) -> bool {
+pub(super) fn home(state: PhoneState) -> bool {
     upright_slot(state) && state.selected != 0
 }
 struct Finger {

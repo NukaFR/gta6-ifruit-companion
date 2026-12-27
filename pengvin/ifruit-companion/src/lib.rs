@@ -1472,9 +1472,16 @@ impl NativeMod for Companion {
             self.host.input().window_focused() && !self.host.input_ext().focus_held(),
         );
         let touch_active = visible && interactive_open && !camera_mode && !call_only;
-        self.bridge
-            .interactive
-            .store(touch_active, Ordering::Relaxed);
+        let previous_touch = self.bridge.set_interactive(touch_active);
+        if !app
+            && (previous_touch != touch_active || visible != was_visible)
+            && std::env::var_os("IFRUIT_TRACE_PHONE_CUES").is_some_and(|v| v == "1")
+        {
+            self.host.log(LogLevel::Info, &format!(
+                "iFruit native controls active={touch_active} visible={visible} focused={focused} viewer={viewer} home={} flags={:#x}",
+                grid::home(phone), phone.flags
+            ));
+        }
         phone_touch::set_active(touch_active && !app && watching && focused);
         if !focused {
             *pending = None;

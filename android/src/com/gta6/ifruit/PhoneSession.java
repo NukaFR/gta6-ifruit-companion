@@ -80,6 +80,14 @@ final class PhoneSession {
         }
     }
 
+    // The title can draw a rising or closing phone for over a second.
+    // Block controls immediately but let this animation finish without
+    // a loading badge. A blocked tap can still reveal feedback at once.
+    long feedbackDelay() {
+        CompanionClient.Status s = status;
+        return s != null && s.frameRoutes && s.nativeWaiting && s.viewOnly ? VIDEO_TIMEOUT_MS : 220;
+    }
+
     ControlPhase controlPhase(long elapsed) {
         if (!routePresented()) return ControlPhase.LOADING;
         if (status.textInput) return ControlPhase.TEXT;
@@ -99,6 +107,7 @@ final class PhoneSession {
             sawViewOnlyPhone = true;
         }
         boolean changed = prev == null || prev.viewOnly != next.viewOnly || prev.touch != next.touch
+                || prev.nativeWaiting != next.nativeWaiting
                 || prev.menuTouch != next.menuTouch || prev.managedApp != next.managedApp
                 || prev.gallery != next.gallery
                 || prev.tapSelect != next.tapSelect || prev.swipePages != next.swipePages

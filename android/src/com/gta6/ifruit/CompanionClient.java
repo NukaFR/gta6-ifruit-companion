@@ -137,6 +137,7 @@ public final class CompanionClient {
         public boolean headerAuth;
         public boolean touch;
         public boolean viewOnly;
+        boolean nativeWaiting;
         public boolean menuTouch;
         boolean confirmTouch, gallery;
         CatalogBox catalogSearch;
@@ -322,6 +323,7 @@ public final class CompanionClient {
         s.config = o.optBoolean("config", false);
         s.headerAuth = o.optBoolean("header_auth", false);
         s.viewOnly = o.optBoolean("view_only", false);
+        s.nativeWaiting = s.viewOnly && o.optBoolean("native_waiting", false);
         s.touch = o.optBoolean("touch", false);
         JSONObject box = o.optJSONObject("catalog_search");
         if (box != null) s.catalogSearch = CatalogBox.parse(box.opt("left"), box.opt("top"),

@@ -913,14 +913,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         handle.setContentDescription(preview.visible() ? "Preview and phone controls" : phase.description);
         gestureHint.setText(phase == PhoneSession.ControlPhase.READY ? readyHint(s) : phase.hint);
         boolean loading = phase == PhoneSession.ControlPhase.LOADING;
-        boolean delay = loading && !reveal && elapsed < 220 && viewOnlyLabel.getVisibility() != View.VISIBLE;
+        long delayMs = session.feedbackDelay();
+        boolean delay = (loading || phase == PhoneSession.ControlPhase.VIEW_ONLY && s.frameRoutes)
+                && !reveal && elapsed < delayMs && viewOnlyLabel.getVisibility() != View.VISIBLE;
         viewOnlyLabel.animate().cancel();
         viewOnlyLabel.setAlpha(1f);
         viewOnlyLabel.setText(phase.label);
         viewOnlyLabel.setVisibility(s.phoneVisible && !delay && phase != PhoneSession.ControlPhase.READY
                 ? View.VISIBLE : View.GONE);
         if (openingSince < 0) return;
-        if (delay) main.postDelayed(refreshFeedback, 220 - elapsed);
+        if (delay) main.postDelayed(refreshFeedback, delayMs - elapsed);
         else if (loading && s.viewOnly && session.routePresented())
             main.postDelayed(refreshFeedback, PhoneSession.VIEW_ONLY_MS - elapsed);
     }

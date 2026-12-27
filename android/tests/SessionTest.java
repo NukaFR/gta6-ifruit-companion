@@ -429,6 +429,28 @@ public class SessionTest {
 
     private static void controlFeedback() {
         PhoneSession s = new PhoneSession("", "", "");
+        CompanionClient.Status home = stamped(58);
+        home.menuTouch = false;
+        CompanionClient.Status moving = stamped(58);
+        moving.menuTouch = moving.touch = false;
+        moving.viewOnly = moving.nativeWaiting = true;
+        s.updateStatus(moving, 1);
+        s.stageFrame(58, 2);
+        s.presented(58, 3);
+        if (s.feedbackDelay() < PhoneSession.VIEW_ONLY_MS || s.allowsKeys(List.of("B"), 4, 58))
+            throw new AssertionError("Back during wake must not reach Pause");
+        s.updateStatus(home, 4);
+        s.updateStatus(moving, 5);
+        if (s.feedbackDelay() < PhoneSession.VIEW_ONLY_MS
+                || s.acceptTouch(true, 6, 6, 58) || s.allowsKeys(List.of("B"), 6, 58))
+            throw new AssertionError("block input quietly during native stow");
+        s.updateStatus(home, 7);
+        if (s.feedbackDelay() != 220 || s.acceptTouch(true, 6, 8, 58))
+            throw new AssertionError("recovery must discard old touches");
+        s.updateStatus(moving, 8);
+        s.updateStatus(stamped(59), 9);
+        if (s.feedbackDelay() != 220) throw new AssertionError("new menu loading delay");
+        s = new PhoneSession("", "", "");
         CompanionClient.Status loading = stamped(60);
         loading.menuTouch = loading.touch = false;
         loading.viewOnly = true;

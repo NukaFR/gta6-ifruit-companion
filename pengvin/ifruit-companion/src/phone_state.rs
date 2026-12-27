@@ -68,12 +68,21 @@ fn phone_status(
     access: Option<PhoneAccess>,
     was_visible: bool,
     grid: impl FnOnce() -> bool,
+    free_home: impl FnOnce() -> bool,
 ) -> PhoneStatus {
     // During a fast reopen, state can go 9 -> -1 while the live grid is
     // still on the screen. The task alone also covers a real stow, when
     // Esc would pause the game. Require positive UI evidence to restore input.
     let continuing = access.is_some_and(|a| !a.loading && a.task_running);
-    let interactive = is_phone_interactive(state) || !active && continuing && grid();
+    // An active ped with state -1 can also be putting the phone away.
+    // Only recover that case on an established screen with both the
+    // Reminders prompt and a free, selected launcher tile.
+    let interactive = is_phone_interactive(active, state)
+        || state < 0
+            && continuing
+            && (!active || was_visible)
+            && grid()
+            && (!active || free_home());
     // The grid prompt itself can disappear while the UI is updating.
     // Keep an established stream alive until the game releases the task.
     let visible = is_phone_visible(active, state) || interactive || was_visible && continuing;
@@ -90,10 +99,11 @@ fn is_phone_visible(active: bool, state: i32) -> bool {
     active || state >= 0
 }
 
-/// Phone is in an interactive state where Esc acts as Back rather than Pause.
+/// State 9 already draws the launcher while the hand is rising. Esc
+/// still opens Pause until the active flag drops on that same screen.
 #[inline]
-fn is_phone_interactive(state: i32) -> bool {
-    state >= 0
+fn is_phone_interactive(active: bool, state: i32) -> bool {
+    state >= 0 && !(active && state == 9)
 }
 
 impl Companion {
@@ -107,9 +117,14 @@ impl Companion {
             .bridge
             .visible
             .load(std::sync::atomic::Ordering::Relaxed);
-        phone_status(active, state, access, was_visible, || {
-            reminders_prompt(self.host)
-        })
+        phone_status(
+            active,
+            state,
+            access,
+            was_visible,
+            || reminders_prompt(self.host),
+            || crate::grid::home(self.host.phone().state()),
+        )
     }
 
     // Read the game signals on the script thread with the same two-cell
@@ -177,14 +192,21 @@ mod tests {
         };
         // Recorded on a rapid reopen: 9 for one frame, then -1 even as
         // the UI, Reminders prompt and the ped's phone task remain live.
-        assert_eq!(phone_status(true, 9, None, false, || false), open);
-        assert!(phone_status(true, -1, Some(task), false, || true).visible);
-        assert_eq!(phone_status(false, -1, Some(task), false, || true), open);
-        let stowing = phone_status(true, -1, Some(task), false, || false);
+        for established in [false, true] {
+            let opening = phone_status(true, 9, None, established, || true, || true);
+            assert!(opening.visible && opening.ready && !opening.interactive);
+        }
+        assert_eq!(phone_status(false, 9, None, true, || false, || false), open);
+        assert!(phone_status(true, -1, Some(task), false, || true, || false).visible);
+        assert_eq!(
+            phone_status(false, -1, Some(task), false, || true, || false),
+            open
+        );
+        let stowing = phone_status(true, -1, Some(task), false, || false, || false);
         assert!(stowing.visible);
         assert!(!stowing.interactive);
         assert_eq!(
-            phone_status(false, -1, Some(task), false, || false),
+            phone_status(false, -1, Some(task), false, || false, || false),
             PhoneStatus::default()
         );
         // A stale prompt cannot keep a closed phone alive.
@@ -192,12 +214,46 @@ mod tests {
             task_running: false,
             ..task
         };
-        let closed = phone_status(false, -1, Some(done), false, || panic!("no task"));
+        let closed = phone_status(false, -1, Some(done), false, || panic!("no task"), || false);
         assert!(closed.ready && !closed.visible && !closed.interactive);
         assert_eq!(
-            phone_status(false, -1, None, false, || true),
+            phone_status(false, -1, None, false, || true, || false),
             PhoneStatus::default()
         );
+    }
+
+    #[test]
+    fn active_negative_state_requires_an_established_live_home() {
+        let task = PhoneAccess {
+            loading: false,
+            can_use: false,
+            task_running: true,
+        };
+        let check = |access, visible, prompt, free| {
+            phone_status(true, -1, Some(access), visible, || prompt, || free).interactive
+        };
+        assert!(check(task, true, true, true));
+        assert!(!check(task, false, true, true));
+        assert!(!check(task, true, false, true));
+        assert!(!check(task, true, true, false));
+        assert!(!check(
+            PhoneAccess {
+                loading: true,
+                ..task
+            },
+            true,
+            true,
+            true
+        ));
+        assert!(!check(
+            PhoneAccess {
+                task_running: false,
+                ..task
+            },
+            true,
+            true,
+            true
+        ));
     }
 
     #[test]
@@ -207,12 +263,12 @@ mod tests {
             can_use: true,
             task_running: true,
         };
-        let mut status = phone_status(true, 9, None, false, || false);
+        let mut status = phone_status(true, 9, None, false, || false, || false);
         for _ in 0..300 {
-            status = phone_status(false, -1, Some(task), status.visible, || false);
+            status = phone_status(false, -1, Some(task), status.visible, || false, || false);
             assert!(status.visible && status.ready && !status.interactive);
         }
-        assert!(phone_status(false, -1, Some(task), status.visible, || true).interactive);
+        assert!(phone_status(false, -1, Some(task), status.visible, || true, || false).interactive);
         for end in [
             Some(PhoneAccess {
                 task_running: false,
@@ -224,9 +280,11 @@ mod tests {
             }),
             None,
         ] {
-            let closed = phone_status(false, -1, end, true, || panic!("no live task"));
+            let closed = phone_status(false, -1, end, true, || panic!("no live task"), || false);
             assert!(!closed.visible && !closed.interactive);
-            assert!(!phone_status(false, -1, Some(task), closed.visible, || false).visible);
+            assert!(
+                !phone_status(false, -1, Some(task), closed.visible, || false, || false).visible
+            );
         }
     }
 
@@ -268,7 +326,7 @@ mod tests {
                 can_use: true,
                 task_running: ms < 30_000,
             };
-            let ready = phone_status(false, -1, Some(access), false, || false).ready;
+            let ready = phone_status(false, -1, Some(access), false, || false, || false).ready;
             bridge.ready.store(ready, Ordering::Relaxed);
             input.tick(
                 start + Duration::from_millis(ms),
@@ -293,18 +351,19 @@ mod tests {
     fn phone_visibility_ignores_stale_mode_and_guards_esc() {
         // Observed live tuples from GTA VI 1.0.2.1 on PengVIn:
         assert!(!is_phone_visible(false, -1));
-        assert!(!is_phone_interactive(-1));
+        assert!(!is_phone_interactive(false, -1));
         // During stow animation: visually still active, but state is already -1 -> no Esc!
         assert!(is_phone_visible(true, -1));
-        assert!(!is_phone_interactive(-1));
+        assert!(!is_phone_interactive(true, -1));
         // Open / app states (including state == 0):
         assert!(is_phone_visible(false, 0));
         assert!(is_phone_visible(true, 0));
         assert!(is_phone_visible(false, 5));
         assert!(is_phone_visible(false, 9));
         assert!(is_phone_visible(true, 9));
-        assert!(is_phone_interactive(0));
-        assert!(is_phone_interactive(5));
-        assert!(is_phone_interactive(9));
+        assert!(is_phone_interactive(false, 0));
+        assert!(is_phone_interactive(false, 5));
+        assert!(!is_phone_interactive(true, 9));
+        assert!(is_phone_interactive(false, 9));
     }
 }

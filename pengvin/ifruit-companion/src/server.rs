@@ -405,6 +405,7 @@ pub struct StatusSnapshot {
     pub stowing: bool,
     pub touch: bool,
     pub view_only: bool,
+    pub native_waiting: bool,
     pub menu_touch: bool,
     pub confirm_touch: bool,
     #[cfg(unix)]
@@ -542,6 +543,7 @@ impl Bridge {
             stowing: false,
             touch: false,
             view_only: false,
+            native_waiting: false,
             menu_touch: false,
             confirm_touch: false,
             #[cfg(unix)]
@@ -785,6 +787,18 @@ impl Bridge {
         let stowing = self.stow_active.load(Ordering::Relaxed);
         let viewer = self.has_viewer();
         #[cfg(unix)]
+        // Before streaming, touch advertises the installed hooks. On a live
+        // native screen Android needs the current input gate instead. A
+        // missing touch flag alone would enable legacy button navigation.
+        let native_waiting = !pending.call_only
+            && visible
+            && viewer
+            && !app
+            && !camera
+            && !cell_cam
+            && !stowing
+            && !self.accepts_native_touch();
+        #[cfg(unix)]
         let text_input = self.editor_available(&pending);
         #[cfg(windows)]
         let text_input = false;
@@ -858,11 +872,17 @@ impl Bridge {
             offer_version,
             #[cfg(unix)]
             touch: !pending.call_only
-                && (gallery || menu_touch || (crate::phone_touch::available() && !app)),
+                && (gallery
+                    || menu_touch
+                    || (!native_waiting && crate::phone_touch::available() && !app)),
             #[cfg(windows)]
             touch: menu_touch || (crate::phone_touch::available() && !app),
             #[cfg(unix)]
-            view_only: pending.call_only || (app && !menu_touch && !managed_app),
+            native_waiting,
+            #[cfg(windows)]
+            native_waiting: false,
+            #[cfg(unix)]
+            view_only: pending.call_only || native_waiting || (app && !menu_touch && !managed_app),
             #[cfg(windows)]
             view_only: false,
             stream_fps: self.stream_fps.load(Ordering::Relaxed),
@@ -901,6 +921,7 @@ impl Bridge {
             "header_auth": true,
             "touch": snap.touch,
             "view_only": snap.view_only,
+            "native_waiting": snap.native_waiting,
             "menu_touch": snap.menu_touch,
             "confirm_touch": snap.confirm_touch,
             "gallery": snap.gallery,
@@ -1393,6 +1414,17 @@ impl Bridge {
         }
         let visible = self.visible.load(Ordering::Relaxed);
         let opening = pending.opening_until.is_some();
+        #[cfg(unix)]
+        if visible
+            && self.has_viewer()
+            && !self.app_screen.load(Ordering::Acquire)
+            && !self.camera_active.load(Ordering::Acquire)
+            && !self.cell_cam_active.load(Ordering::Acquire)
+            && !self.interactive.load(Ordering::Acquire)
+            && controls.iter().any(|c| c.is_button())
+        {
+            return Err(CommandError(StatusCode::CONFLICT, "phone_app_view_only"));
+        }
         #[cfg(unix)]
         if !manual_back {
             self.grid
@@ -1904,6 +1936,24 @@ impl Bridge {
     }
 
     #[cfg(unix)]
+    pub(crate) fn set_interactive(&self, active: bool) -> bool {
+        let previous = self.interactive.swap(active, Ordering::AcqRel);
+        if previous
+            && !active
+            && self.visible.load(Ordering::Acquire)
+            && !self.app_screen.load(Ordering::Acquire)
+        {
+            let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+            if pointer.interrupt(Some(pending.route())) {
+                self.cancel_touch();
+                self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
+            }
+        }
+        previous
+    }
+
+    #[cfg(unix)]
     pub(crate) fn accepts_native_touch(&self) -> bool {
         self.ready.load(Ordering::Acquire)
             && self.visible.load(Ordering::Acquire)
@@ -2268,24 +2318,25 @@ fn apply_touch(
         }
         return Ok(Json(json!({"ok":true,"touch":false})));
     }
+    #[cfg(unix)]
+    // WS drops successful replies, including touch:false. A native screen
+    // or renewed menu lease can retain the rejected DOWN's route. Ignore
+    // MOVE until lift so a swipe cannot turn into a tap at its endpoint.
+    if let (Some(socket), Some(route), Some((_, _, pressed))) = (socket, route_id, point) {
+        let rejected = socket.rejected_route.get() == Some(route);
+        if !pressed || !rejected {
+            socket.rejected_route.set(None);
+        }
+        if rejected {
+            return Ok(Json(json!({"ok":true,"touch":false})));
+        }
+    }
     let owner = &mut pointer.owner;
     #[cfg(unix)]
     if bridge.app_screen.load(Ordering::Acquire) {
         let mut menu = bridge.handset.lock().unwrap_or_else(|e| e.into_inner());
         if menu.requires_route() && route_id.is_none() {
             return Err(CommandError(StatusCode::CONFLICT, "stale_route"));
-        }
-        // WS drops successful replies, including touch:false. A renewed
-        // lease can have exactly the same route as the rejected DOWN. Do
-        // not let a MOVE start that finger at the end of a swipe.
-        if let (Some(socket), Some(route), Some((_, _, pressed))) = (socket, route_id, point) {
-            let rejected = socket.rejected_route.get() == Some(route);
-            if !pressed || !rejected {
-                socket.rejected_route.set(None);
-            }
-            if rejected {
-                return Ok(Json(json!({"ok":true,"touch":false})));
-            }
         }
         if !bridge.menu_ready() || !menu.active() || (*owner == Some(id) && !menu.touching()) {
             if *owner != Some(id)
@@ -2326,6 +2377,9 @@ fn apply_touch(
     }
     #[cfg(unix)]
     if !bridge.accepts_native_touch() {
+        if let (Some(socket), Some(route), Some((_, _, true))) = (socket, route_id, point) {
+            socket.rejected_route.set(Some(route));
+        }
         return Ok(Json(json!({"ok": true, "touch": false})));
     }
     #[cfg(unix)]
@@ -3316,6 +3370,61 @@ mod tests {
         bridge.switch_route(Route::Protected);
         bridge.set_visible(true);
         assert!(!bridge.status_snapshot().landscape);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_wait_discards_back_and_a_swipe_until_a_fresh_press() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        bridge.commands.lock().unwrap().ready = true;
+        let socket = TouchSession::new(&bridge);
+        let route_id = Some(bridge.status_snapshot().route_id);
+        let touch = |down| {
+            socket
+                .send(TouchEvent {
+                    route_id,
+                    x: Some(0.45),
+                    y: Some(0.52),
+                    down: Some(down),
+                    ..Default::default()
+                })
+                .unwrap()
+                .0["touch"]
+                .clone()
+        };
+        bridge.interactive.store(false, Ordering::Release);
+        let waiting = bridge.status_snapshot();
+        assert!(waiting.visible && waiting.view_only && !waiting.touch);
+        assert_eq!(bridge.status_json()["native_waiting"], true);
+        let back = [Control::Button(0x1b, Duration::from_millis(55))];
+        assert!(bridge.try_routed(&back, false, route_id).is_err());
+        assert!(bridge.pop_command().is_none());
+        let owner = || bridge.pointer.lock().unwrap().owner;
+        assert_eq!(touch(1), false);
+        bridge.interactive.store(true, Ordering::Release);
+        assert!(!bridge.status_snapshot().view_only);
+        assert_eq!(touch(1), false);
+        assert_eq!(owner(), None);
+        assert_eq!(touch(0), false);
+        // The test process has no installed title hooks. Inspect the
+        // accepted contact directly rather than its capability bit.
+        touch(1);
+        assert_eq!(owner(), Some(socket.id));
+        bridge.set_interactive(false);
+        assert_eq!(owner(), None);
+        bridge.set_interactive(true);
+        touch(1);
+        assert_eq!(owner(), None);
+        touch(0);
+        touch(1);
+        assert_eq!(owner(), Some(socket.id));
+        touch(0);
+        bridge.interactive.store(false, Ordering::Release);
+        bridge.camera_active.store(true, Ordering::Release);
+        assert!(!bridge.status_snapshot().view_only);
+        bridge.camera_active.store(false, Ordering::Release);
+        assert!(bridge.try_routed(&[Control::Stow], false, route_id).is_ok());
     }
 
     #[cfg(unix)]
@@ -5190,12 +5299,15 @@ mod tests {
         bridge.protect_call(true);
         tick(1);
         let during = bridge.status_snapshot();
-        assert!(during.view_only && !during.touch && !during.stowing);
+        assert!(during.view_only && !during.touch && !during.stowing && !during.native_waiting);
         assert_ne!(during.route_id, before);
         assert_eq!(bridge.command(Control::Stow).status(), StatusCode::CONFLICT);
         assert_eq!(bridge.command(Control::Open).status(), StatusCode::CONFLICT);
         tick(500);
         bridge.protect_call(false);
+        assert!(bridge.status_snapshot().view_only);
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.interactive.store(true, Ordering::Release);
         tick(800);
         assert_ne!(bridge.status_snapshot().route_id, during.route_id);
         assert!(!bridge.status_snapshot().view_only);
