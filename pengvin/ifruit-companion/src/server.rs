@@ -2427,10 +2427,11 @@ mod tests {
         bridge.notify_status();
         assert!(rx.has_changed().unwrap());
         let alert = *rx.borrow_and_update();
+        assert_ne!(alert.notice_id, 0);
         assert_eq!(
             alert,
             StatusSnapshot {
-                notice_id: 1,
+                notice_id: bridge.notices.id(now),
                 ..initial
             }
         );

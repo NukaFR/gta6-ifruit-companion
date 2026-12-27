@@ -92,14 +92,20 @@ pub(crate) struct Sounds {
     message_focus: std::sync::atomic::AtomicBool,
 }
 
+// Android retains event IDs across reconnects, including when the game
+// restarts underneath the relay. Keep zero for idle and reserve ID 1 for
+// the first event from hosts that always start counting from zero.
+pub(crate) fn session_sequence() -> u32 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    (nanos % (i32::MAX as u128 - 1)) as u32 + 1
+}
+
 impl Default for Sounds {
     fn default() -> Self {
-        // Android remembers recent IDs across reconnects. Start a new game
-        // away from the last session's sequence even when the app stays up.
-        let seq = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u32;
+        let seq = session_sequence();
         Self {
             events: broadcast::channel(16).0,
             #[cfg(unix)]

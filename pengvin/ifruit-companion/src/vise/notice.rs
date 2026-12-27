@@ -95,11 +95,19 @@ impl Slot {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Notices {
     // The per-tick status check needs no lock while idle.
     active: AtomicBool,
     slot: Mutex<Slot>,
+}
+
+impl Default for Notices {
+    fn default() -> Self {
+        // Android can remain on the waiting screen across game restarts.
+        // It keeps the last ID and deadline to avoid replaying a dismissed
+        // preview on reconnect. Start each game in a fresh sequence.
+        Self::with_sequence(crate::cues::session_sequence())
+    }
 }
 
 pub(super) fn plain(text: &str, max_bytes: usize) -> String {
@@ -125,6 +133,16 @@ pub(super) fn plain(text: &str, max_bytes: usize) -> String {
 }
 
 impl Notices {
+    fn with_sequence(sequence: u32) -> Self {
+        Self {
+            active: AtomicBool::new(false),
+            slot: Mutex::new(Slot {
+                sequence,
+                ..Slot::default()
+            }),
+        }
+    }
+
     // In the title the ringtone can start almost a second before the phone
     // enters state 15. Neither a preview sound nor that state alone is a
     // call signal. Never infer caller, direction or controls from either.
@@ -316,7 +334,7 @@ mod tests {
 
     #[test]
     fn optional_previews_never_cover_a_call_and_legacy_guards_expire() {
-        let n = Notices::default();
+        let n = Notices::with_sequence(0);
         let t = Instant::now();
         n.receive(PREVIEW, MESSAGE, t);
         assert_eq!(n.json(t)["kind"], "notice");
@@ -337,7 +355,7 @@ mod tests {
 
     #[test]
     fn native_ring_requires_both_recent_audio_and_a_matching_phone_state() {
-        let n = Notices::default();
+        let n = Notices::with_sequence(0);
         let now = Instant::now();
         n.title_ring(Some(15), None, now);
         assert_eq!(n.id(now), 0);
@@ -366,7 +384,7 @@ mod tests {
     #[test]
     fn overlapping_message_leaves_the_remaining_native_ring_once() {
         for message_first in [true, false] {
-            let n = Notices::default();
+            let n = Notices::with_sequence(0);
             let t = Instant::now();
             let at = |ms| t + Duration::from_millis(ms);
             if message_first {
@@ -389,7 +407,7 @@ mod tests {
 
     #[test]
     fn native_ring_ending_under_a_message_cannot_come_back() {
-        let n = Notices::default();
+        let n = Notices::with_sequence(0);
         let t = Instant::now();
         n.receive(NOTIFY, MESSAGE, t);
         n.title_ring(Some(15), Some(Cue::Ring), t);
@@ -402,7 +420,7 @@ mod tests {
 
     #[test]
     fn title_ring_respects_expiry_without_repeating_a_dismissed_call() {
-        let n = Notices::default();
+        let n = Notices::with_sequence(0);
         let now = Instant::now();
         n.receive(NOTIFY, MESSAGE, now);
         let start = now + Duration::from_secs(4);
@@ -422,7 +440,7 @@ mod tests {
 
     #[test]
     fn a_preview_or_a_late_sample_cannot_claim_or_replace_a_comms_banner() {
-        let n = Notices::default();
+        let n = Notices::with_sequence(0);
         let now = Instant::now();
         for state in [None, Some(9), Some(13), Some(14)] {
             n.title_ring(state, Some(Cue::Ring), now);
@@ -452,8 +470,26 @@ mod tests {
         r#"{"id":"contact_one","name":"Corner Shop","direction":"in","reason":"decline"}"#;
 
     #[test]
+    fn first_preview_after_restart_has_its_own_deadline_and_id() {
+        let now = Instant::now();
+        let first = Notices::with_sequence(0);
+        first.receive(PREVIEW, MESSAGE, now);
+        let old_id = first.id(now);
+        let later = now + Duration::from_secs(8);
+        assert!(first.json(later).is_null());
+
+        let next = Notices::default();
+        next.receive(PREVIEW, MESSAGE, later);
+        let id = next.id(later);
+        assert_ne!(id, old_id);
+        assert!((1..=i32::MAX as u32).contains(&id));
+        assert_eq!(next.json(later)["remaining_ms"], 4000);
+        assert_eq!(next.id(later + Duration::from_secs(1)), id);
+    }
+
+    #[test]
     fn only_visible_notifications_are_mirrored_and_expire() {
-        let notices = Notices::default();
+        let notices = Notices::with_sequence(0);
         let now = Instant::now();
         notices.receive("vise.phone.sms_received", MESSAGE, now);
         assert_eq!(notices.id(now), 0);
@@ -475,7 +511,7 @@ mod tests {
 
     #[test]
     fn only_a_matching_incoming_call_ends_the_current_banner() {
-        let notices = Notices::default();
+        let notices = Notices::with_sequence(0);
         let now = Instant::now();
         let outgoing = CALL.replace("\"in\"", "\"out\"");
         notices.receive(CALL_STARTED, &outgoing, now);
@@ -506,7 +542,7 @@ mod tests {
 
     #[test]
     fn malformed_or_oversized_events_leave_current_notice_intact() {
-        let notices = Notices::default();
+        let notices = Notices::with_sequence(0);
         let now = Instant::now();
         notices.receive(NOTIFY, MESSAGE, now);
         for payload in [
@@ -526,7 +562,7 @@ mod tests {
 
     #[test]
     fn output_is_plain_bounded_utf8_and_uses_positive_local_ids() {
-        let notices = Notices::default();
+        let notices = Notices::with_sequence(0);
         notices.slot.lock().unwrap().sequence = i32::MAX as u32 - 1;
         let now = Instant::now();
         let payload = json!({
