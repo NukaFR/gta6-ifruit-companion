@@ -314,6 +314,17 @@ fn handle_command(
     let result = match cmd.t.as_str() {
         "ping" => return Some(r#"{"t":"pong"}"#.to_string()),
         #[cfg(unix)]
+        "preview_step" => {
+            if touch.browse(
+                cmd.route_id.unwrap_or_default(),
+                cmd.revision.unwrap_or_default(),
+                cmd.action.as_deref().unwrap_or_default(),
+            ) {
+                return None;
+            }
+            return rejection("preview_step", "stale_route");
+        }
+        #[cfg(unix)]
         "catalog_search" => touch.catalog_search(cmd.route_id, cmd.text),
         #[cfg(unix)]
         "phone_text" => touch.phone_text(

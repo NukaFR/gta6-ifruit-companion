@@ -12,7 +12,7 @@ If the app supports **Rotate**, turning Android while the page is active also as
 
 ## Item previews
 
-On a supported PengVIn list, tap **Preview** on the bottom handle to see the highlighted item above the controls. The image is read-only. Close the sheet to see the whole list again. A live message takes priority on the handle. [Garage Lens setup](../pengvin/ifruit-companion/sdk/README.md#garage-lens) requires a separate build.
+On a supported PengVIn list, tap **Preview** on the bottom handle to see the highlighted item above the controls. The image is read-only. For lists that support browsing, use **Previous** and **Next** below the image to move the highlight one row at a time. The sheet stays open. Close it to see the whole list again. A live message takes priority on the handle. [Garage Lens setup](../pengvin/ifruit-companion/sdk/README.md#garage-lens) requires a separate build.
 
 ## Messages while using iFruit
 

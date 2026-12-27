@@ -262,6 +262,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         });
         controls.setOnClickListener(v -> closeControls());
         findViewById(R.id.closeControls).setOnClickListener(v -> closeControls());
+        bindSheetAction(R.id.previewPrevious, () -> browsePreview(false));
+        bindSheetAction(R.id.previewNext, () -> browsePreview(true));
         bindKey(R.id.btnBack, "B");
         bindKey(R.id.btnSelect, "A");
         bindKey(R.id.btnLb, "LB");
@@ -1434,6 +1436,20 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         liveNotice.position();
     }
 
+    private void browsePreview(boolean next) {
+        PhonePreview.Card card = preview.current();
+        WsClient ws = wsClient;
+        PhoneSession current = session;
+        if (ws == null || !wsOpen || card == null || !preview.visible()
+                || (card.directions & (next ? 2 : 1)) == 0 || !current.showsPreview(card.route, now())) return;
+        CompanionClient.Status page = current.status;
+        long started = now(), generation = appGeneration;
+        commands.execute(() -> ws.sendPreviewStep(page, card.ticket, next, () ->
+                ws == wsClient && current == session && generation == appGeneration
+                        && preview.current() == card && now() - started <= 150
+                        && current.showsPreview(card.route, now())));
+    }
+
     private void bindKey(int id, String key) {
         bindSheetAction(id, () -> {
             closeControls();
@@ -1479,13 +1495,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (!allowed || !hasWindowFocus() || !v.isShown() || !v.isEnabled()
                     || controls.getVisibility() != View.VISIBLE) return;
             // Accessibility clicks have no preceding touch or key event.
+            if (down != null && (id == R.id.previewPrevious || id == R.id.previewNext)
+                    && down.card != preview.current()) return;
             if (down != null && (down.generation != appGeneration
                     || !(field ? session.acceptsEdit(down.at) : session.acceptsGesture(down.at)))) return;
             action.run();
         });
     }
 
-    private static final class SheetPress {
+    private final class SheetPress {
+        final PhonePreview.Card card = preview.current();
         final long at, generation;
         SheetPress(long at, long generation) {
             this.at = at;

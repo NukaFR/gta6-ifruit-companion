@@ -107,6 +107,19 @@ impl Provider {
         self.send(revision, rgba, 15);
     }
 
+    /// Opt in only on a native list that uses one Up or Down per visible row.
+    /// Advertise only neighbours with known previews. Renew even if two
+    /// adjacent rows share artwork, with a different revision for each row.
+    #[allow(dead_code)]
+    pub fn preview_list(&'static self, revision: u64, rgba: &[u8], previous: bool, next: bool) {
+        let directions = u32::from(previous) | (u32::from(next) << 1);
+        if directions == 0 || revision == 0 || rgba.len() != 720 * 432 * 4 {
+            return self.preview(revision, rgba);
+        }
+        self.0.get_or_init(find_receiver);
+        self.send(revision, rgba, 16 + directions);
+    }
+
     /// Withdraw on hide, a failed draw or shutdown. No effect on full phone pages.
     #[allow(dead_code)]
     pub fn hide_preview(&'static self) {

@@ -134,6 +134,17 @@ final class WsClient implements Runnable {
         }
     }
 
+    // The server checks this exact card again on the title tick. Never
+    // translate a delayed step into an unscoped Up/Down or retry it.
+    void sendPreviewStep(CompanionClient.Status page, long ticket, boolean next, BooleanSupplier active) {
+        synchronized (writeLock) {
+            if (!currentStatus(page) || !active.getAsBoolean()) return;
+            String json = "{\"t\":\"preview_step\",\"route_id\":" + page.routeId
+                    + ",\"revision\":" + ticket + ",\"action\":\"" + (next ? "next" : "previous") + "\"}";
+            sendFrame(0x1, json.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
     // Field edits belong to this connection and never fall back to HTTP.
     boolean sendEdit(long route, CompanionClient.Status previous, String json, BooleanSupplier active) {
         synchronized (writeLock) {

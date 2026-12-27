@@ -1309,12 +1309,16 @@ def test_item_preview(f, sounds):
     """A read-only mod card stays separate from both video and game input."""
     active, streams = f.ws_connection, f.streams
 
-    def send(route=0, width=360):
+    def send(route=0, width=360, ticket=0, directions=0):
         data = b'IFPV1'
         if route:
             image = io.BytesIO()
             Image.new('RGB', (width, 216), '#00bd89').save(image, 'JPEG')
-            data += route.to_bytes(4, 'big') + image.getvalue()
+            jpeg = image.getvalue()
+            if directions:
+                marker = b'\xff\xef\x00\x0cIFBR1' + ticket.to_bytes(4, 'big') + bytes([directions])
+                jpeg = jpeg[:2] + marker + jpeg[2:]
+            data += route.to_bytes(4, 'big') + jpeg
         size = bytes([len(data)]) if len(data) < 126 else b'\x7e' + len(data).to_bytes(2, 'big')
         active.sendall(b'\x82' + size + data)
 
@@ -1334,13 +1338,47 @@ def test_item_preview(f, sounds):
     assert ui['btnSelect'].get('enabled') == 'true'
     tap(ui['previewImage'])
     assert 'previewImage' in views() and not f.events
+    assert 'previewSteps' not in views()
+    send(52, ticket=0, directions=3)
+    assert 'previewSteps' not in views()
+    send(52, ticket=7, directions=4)
+    assert 'previewSteps' not in views()
+    send(52, ticket=0xfffffff1, directions=2)
+    ui = views()
+    assert ui['previewPrevious'].get('enabled') == 'false'
+    tap(ui['previewPrevious'])
+    assert not f.events
+    tap(ui['previewNext'])
+    wait_for(lambda: f.events)
+    assert f.events == [('/api/ws', dict(t='preview_step', route_id=52, revision=0xfffffff1, action='next'))], f.events
+    f.events.clear()
+    send(52, ticket=8, directions=3)
+    ui = views()
+    assert ui['previewPrevious'].get('enabled') == ui['previewNext'].get('enabled') == 'true'
+    tap(ui['previewPrevious'])
+    wait_for(lambda: f.events)
+    assert f.events == [('/api/ws', dict(t='preview_step', route_id=52, revision=8, action='previous'))], f.events
+    f.events.clear()
+    # A desktop move between DOWN and UP must cancel the entire press,
+    # even if the new row has exactly the same enabled directions.
+    left, top, right, bottom = map(int, re.findall(r'\d+', ui['previewNext'].get('bounds')))
+    x, y = (left + right)//2, (top + bottom)//2
+    change = threading.Timer(.35, lambda: send(52, ticket=9, directions=3))
+    change.start()
+    try:
+        shell('input', 'swipe', x, y, x, y, 900)
+    finally:
+        change.join()
+    assert 'previewNext' in views() and not f.events, f.events
+    send(52, ticket=10, directions=1)
+    assert views()['previewNext'].get('enabled') == 'false'
     send()
     wait_for(lambda: 'previewImage' not in views())
     tap(views()['closeControls'])
     wait_for(lambda: label() == before)
     assert not f.events and f.streams == streams and active is f.ws_connection
     sounds.expect()
-    print('Read-only preview, route, JPEG bounds, withdrawal and input isolation passed', flush=True)
+    print('Preview route, JPEG bounds, scoped browsing, withdrawal and image input isolation passed', flush=True)
 
 
 def test_live_notices(f, sounds, card):

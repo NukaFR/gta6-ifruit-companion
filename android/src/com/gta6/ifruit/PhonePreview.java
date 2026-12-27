@@ -12,19 +12,26 @@ final class PhonePreview {
     static final class Card {
         final long route;
         final Bitmap image;
+        final long ticket;
+        final int directions;
 
-        Card(long route, Bitmap image) {
+        Card(long route, Bitmap image, long ticket, int directions) {
+            this.ticket = ticket;
+            this.directions = directions;
             this.route = route;
             this.image = image;
         }
     }
 
-    private final View hint;
+    private final View hint, steps, previous, next;
     private final ImageView thumb, full;
-    private Card card;
+    private volatile Card card;
 
     PhonePreview(View root) {
         hint = root.findViewById(R.id.previewHint);
+        steps = root.findViewById(R.id.previewSteps);
+        previous = root.findViewById(R.id.previewPrevious);
+        next = root.findViewById(R.id.previewNext);
         thumb = root.findViewById(R.id.previewThumb);
         full = root.findViewById(R.id.previewImage);
     }
@@ -41,7 +48,18 @@ final class PhonePreview {
         if (opts.outWidth != 360 || opts.outHeight != 216 || !"image/jpeg".equals(opts.outMimeType)) return null;
         opts.inJustDecodeBounds = false;
         Bitmap image = BitmapFactory.decodeByteArray(data, 9, data.length - 9, opts);
-        return image == null ? null : new Card(route, image);
+        // Only the fixed APP15 segment immediately after SOI can enable
+        // the two list buttons. Ordinary preview JPEGs remain read-only.
+        long ticket = 0;
+        int directions = 0;
+        if (data.length > 25 && data[11] == (byte)0xff && data[12] == (byte)0xef
+                && data[13] == 0 && data[14] == 12 && data[15] == 'I' && data[16] == 'F'
+                && data[17] == 'B' && data[18] == 'R' && data[19] == '1'
+                && data[24] > 0 && data[24] <= 3) {
+            ticket = Integer.toUnsignedLong(ByteBuffer.wrap(data).getInt(20));
+            if (ticket != 0) directions = data[24];
+        }
+        return image == null ? null : new Card(route, image, ticket, directions);
     }
 
     void receive(Card next, PhoneSession session, long now) {
@@ -52,11 +70,23 @@ final class PhonePreview {
 
     boolean visible() { return hint.getVisibility() == View.VISIBLE; }
 
+    Card current() { return card; }
+
     long route() { return card == null ? 0 : card.route; }
+
+    private static void direction(View button, boolean enabled) {
+        button.cancelPendingInputEvents();
+        button.setPressed(false);
+        button.setEnabled(enabled);
+        button.setAlpha(enabled ? 1f : .4f);
+    }
 
     void clear() {
         if (card == null) return;
         card = null;
+        direction(previous, false);
+        direction(next, false);
+        steps.setVisibility(View.GONE);
         thumb.setImageDrawable(null);
         full.setImageDrawable(null);
         hint.setVisibility(View.GONE);
@@ -73,6 +103,9 @@ final class PhonePreview {
             full.setImageBitmap(card.image);
             hint.setVisibility(View.VISIBLE);
             full.setVisibility(View.VISIBLE);
+            direction(previous, (card.directions & 1) != 0);
+            direction(next, (card.directions & 2) != 0);
+            steps.setVisibility(card.directions != 0 ? View.VISIBLE : View.GONE);
         } else if (visible() || session.routePresented()) {
             clear();
         }

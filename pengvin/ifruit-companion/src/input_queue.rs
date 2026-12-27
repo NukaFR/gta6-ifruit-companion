@@ -60,6 +60,19 @@ impl InputQueue {
         #[cfg(unix)]
         let ready = ready && !pending.call_only;
         pending.ready = ready;
+        // Discard late requests even if the next tick has room. Never let
+        // an Up meant for the list enter the normal wake/retry path.
+        #[cfg(unix)]
+        let browse = pending.browse.take().filter(|step| {
+            ready
+                && visible
+                && interactive_open
+                && self.held.is_none()
+                && now >= self.next_key
+                && (self.last_key != Some(step.key())
+                    || now >= self.last_release + WAIT_AFTER_SAME_KEY)
+                && bridge.can_browse(&pending, step, now)
+        });
         // A photo control gets exactly this tick. Never retry over a menu,
         // a different picture, a held key, or a change of focus.
         #[cfg(unix)]
@@ -127,6 +140,16 @@ impl InputQueue {
             queue.push_back(Control::Open);
         }
         let Some(control) = queue.front().copied() else {
+            #[cfg(unix)]
+            if let Some(step) = browse {
+                let key = step.key();
+                if inject(key, true) {
+                    self.held = Some((key, now + Duration::from_millis(55), false));
+                    bridge.preview.confirm(&step);
+                    bridge.phone_sound_to(server::cues::Cue::Move, Some(step.socket));
+                }
+                return;
+            }
             #[cfg(unix)]
             if let Some(press) = photo {
                 let (key, cue) = press.action.key();

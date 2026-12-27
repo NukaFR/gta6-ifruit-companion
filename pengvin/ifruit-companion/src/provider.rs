@@ -252,7 +252,7 @@ fn hit_cue(command: u32) -> Option<Cue> {
 /// Optional, process-local ABI used by sdk/ifruit_phone.rs.
 ///
 /// # Safety
-/// For commands 1 and 15, pixels must point to len immutable readable bytes for
+/// For commands 1, 15 and 17 through 19, pixels must point to len immutable readable bytes for
 /// the duration of this call. Other commands never use the pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ifruit_phone_v1(
@@ -269,10 +269,20 @@ pub unsafe extern "C" fn ifruit_phone_v1(
         let Some(bridge) = BRIDGE.lock().ok().and_then(|b| b.upgrade()) else {
             return 0;
         };
-        if command == 15 && revision != 0 && len == crate::preview::LEN && !pixels.is_null() {
+        if matches!(command, 15 | 17..=19)
+            && revision != 0
+            && len == crate::preview::LEN
+            && !pixels.is_null()
+        {
             // SAFETY: the provider lends exactly one packed 720 x 432 RGBA card.
             let data = unsafe { std::slice::from_raw_parts(pixels, len) };
-            bridge.preview_card(id, revision, data, Instant::now());
+            bridge.preview_list(
+                id,
+                revision,
+                data,
+                Instant::now(),
+                command.saturating_sub(16) as u8,
+            );
             return 0;
         }
         if command == 16 && revision == 0 && len == 0 {

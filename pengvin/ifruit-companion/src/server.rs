@@ -361,6 +361,8 @@ pub struct PendingControls {
     pub(crate) call_only: bool,
     #[cfg(unix)]
     pub(crate) photo: Option<crate::gallery::Press>,
+    #[cfg(unix)]
+    pub(crate) browse: Option<crate::preview::Step>,
     landscape: bool,
     #[cfg(unix)]
     app_ticket: u64,
@@ -381,6 +383,7 @@ impl PendingControls {
     #[cfg(unix)]
     fn next_route(&mut self) {
         self.photo = None;
+        self.browse = None;
         self.app_action = None;
         self.insertion = None;
         self.editor_feedback = None;
@@ -582,6 +585,8 @@ impl Bridge {
                 call_only: false,
                 #[cfg(unix)]
                 photo: None,
+                #[cfg(unix)]
+                browse: None,
                 landscape: false,
                 #[cfg(unix)]
                 app_ticket: 0,
@@ -1911,6 +1916,30 @@ impl Bridge {
             && self.has_viewer()
     }
 
+    #[cfg(unix)]
+    pub(crate) fn can_browse(
+        &self,
+        pending: &PendingControls,
+        step: &crate::preview::Step,
+        now: Instant,
+    ) -> bool {
+        self.accepts_native_touch()
+            && !self.cell_cam_active.load(Ordering::Acquire)
+            && !self.stopping.load(Ordering::Acquire)
+            && !pending.call_only
+            && pending.queue.is_empty()
+            && pending.photo.is_none()
+            && pending.editor.is_none()
+            && pending.list_back.is_none()
+            && self.picture_current(pending.route()) == Some(true)
+            && self.pointer.try_lock().is_ok_and(|p| p.owner.is_none())
+            && self
+                .gallery
+                .try_lock()
+                .is_ok_and(|g| !g.active(pending.route()))
+            && self.preview.accepts(pending.route(), step, now)
+    }
+
     fn cancel_touch(&self) {
         crate::phone_touch::cancel_pointer();
         #[cfg(unix)]
@@ -1962,6 +1991,25 @@ impl<'a> TouchSession<'a> {
 
     pub(crate) fn sound_message(&self, event: cues::Sound) -> Option<String> {
         event.message_for(Instant::now(), Some(self.id))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn browse(&self, route: u32, ticket: u32, direction: &str) -> bool {
+        let Some(step) = crate::preview::Step::new(self.id, ticket, direction) else {
+            return false;
+        };
+        let b = self.bridge;
+        let Ok(mut pending) = b.commands.lock() else {
+            return false;
+        };
+        if pending.route() != route
+            || pending.browse.is_some()
+            || !b.can_browse(&pending, &step, Instant::now())
+        {
+            return false;
+        }
+        pending.browse = Some(step);
+        true
     }
 
     pub(crate) fn send(&self, event: TouchEvent) -> CommandResult {
@@ -2112,6 +2160,9 @@ impl Drop for TouchSession<'_> {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .disconnect_search(self.id);
+            if p.browse.as_ref().is_some_and(|step| step.socket == self.id) {
+                p.browse = None;
+            }
             if p.photo
                 .as_ref()
                 .is_some_and(|press| press.socket == Some(self.id))
@@ -2837,6 +2888,101 @@ mod tests {
         submit(7, 5, later);
         b.encode_preview(later);
         assert!(!frames.has_changed().unwrap(), "another app");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_steps_are_one_shot_scoped_to_an_opted_in_visible_row() {
+        let b = native_phone();
+        let _viewer = b.latest.subscribe();
+        let frames = b.preview_tx.subscribe();
+        let socket = TouchSession::new(&b);
+        let mut sounds = b.sounds.subscribe();
+        let mut input = crate::input_queue::InputQueue::new(Instant::now());
+        assert!(b.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        let route = b.status_snapshot().route_id;
+        let pixels = [0, 240, 0, 255].repeat(720 * 432);
+        let show = |rev, directions| {
+            b.preview_list(3, rev, &pixels, Instant::now(), directions);
+            b.encode_preview(Instant::now());
+            let frame = frames.borrow();
+            assert_eq!(&frame[11..20], b"\xff\xef\x00\x0cIFBR1");
+            assert_eq!(frame[24], directions);
+            assert!(image::load_from_memory(&frame[9..]).is_ok());
+            // A real draw loop keeps the card alive while encoding.
+            b.preview_list(3, rev, &pixels, Instant::now(), directions);
+            u32::from_be_bytes(frame[20..24].try_into().unwrap())
+        };
+        let ticket = show(1, 2);
+        assert!(!socket.browse(route, ticket, "previous"));
+        assert!(!socket.browse(route, ticket, "select"));
+        assert!(!socket.browse(route + 1, ticket, "next"));
+        assert!(socket.browse(route, ticket, "next"));
+        assert!(!socket.browse(route, ticket, "next"));
+        let other = show(2, 3);
+        let none = |_, _| panic!("stale step must not reach the game");
+        input.tick(Instant::now(), none, &b, true, true, true);
+        assert!(!socket.browse(route, ticket, "next"));
+        assert!(socket.browse(route, other, "previous"));
+        b.app_screen.store(true, Ordering::Release);
+        input.tick(Instant::now(), none, &b, true, true, true);
+        b.app_screen.store(false, Ordering::Release);
+        assert!(socket.browse(route, other, "previous"));
+        input.tick(
+            Instant::now() + Duration::from_millis(151),
+            none,
+            &b,
+            true,
+            true,
+            true,
+        );
+        let gone = TouchSession::new(&b);
+        assert!(gone.browse(route, other, "previous"));
+        drop(gone);
+        input.tick(Instant::now(), none, &b, true, true, true);
+        assert!(socket.browse(route, other, "previous"));
+        b.preview_card(3, 0, &[], Instant::now());
+        input.tick(Instant::now(), none, &b, true, true, true);
+        let ticket = show(3, 1);
+        assert!(socket.browse(route, ticket, "previous"));
+        input.tick(Instant::now(), |_, _| false, &b, true, true, true);
+        input.tick(Instant::now(), none, &b, true, true, true);
+        assert!(sounds.try_recv().is_err());
+        assert!(socket.browse(route, ticket, "previous"));
+        let mut keys = Vec::new();
+        let now = Instant::now();
+        for ms in [0, 80, 160] {
+            input.tick(
+                now + Duration::from_millis(ms),
+                |k, d| {
+                    keys.push((k, d));
+                    true
+                },
+                &b,
+                true,
+                true,
+                true,
+            );
+        }
+        assert_eq!(keys, [(0x26, true), (0x26, false)]);
+        assert!(!socket.browse(route, ticket, "previous"));
+        let message = socket.sound_message(sounds.try_recv().unwrap()).unwrap();
+        let msg: Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(msg["cue"], "move");
+        assert_eq!(msg["confirmed_touch"], true);
+        assert!(sounds.try_recv().is_err());
+        let last = show(4, 3);
+        assert!(socket.browse(route, last, "previous"));
+        b.set_visible(false);
+        input.tick(
+            Instant::now() + Duration::from_millis(200),
+            none,
+            &b,
+            false,
+            false,
+            true,
+        );
+        assert!(b.pop_command().is_none());
     }
 
     #[cfg(unix)]

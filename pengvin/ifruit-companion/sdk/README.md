@@ -60,11 +60,17 @@ If your mod can also report cancellation, use [`ifruit:ring_v1`](../VISE.md#stop
 
 WebSocket clients receive the usual `phone_sound` with a generated ID. On `{"t":"phone_ring_stop","id":123}`, stop only an incoming ring still playing with that sound ID on that connection. A new ring or an end tone replaces the old one. The event carries no mod handle and needs no reply.
 
-## Read-only previews
+## Item previews
 
-A mod drawing a separate card alongside a native phone list can call `Provider::preview(revision, rgba)` after a successful draw. Pass a nonzero revision and one tightly packed 720×432 RGBA8 image in row order. Change the revision when the image changes. Repeat it while visible to renew a 400 ms lease. Call `hide_preview()` on failed draws, dismissal and shutdown. The companion copies changed images before returning and sends a 360×216 JPEG to paired Android viewers that advertise preview support. No extra input target, controller action or sound is registered.
+A mod drawing a separate card alongside a native phone list can call `Provider::preview(revision, rgba)` after a successful draw. Pass a nonzero revision and one tightly packed 720×432 RGBA8 image in row order. Change the revision when the image changes. Repeat it while visible to renew a 400 ms lease. Call `hide_preview()` on failed draws, dismissal and shutdown. The companion copies changed images before returning and sends a 360×216 JPEG to paired Android viewers that advertise preview support. The artwork alone never registers controls or triggers sound.
 
 Only publish while the relevant list is on screen. The companion can check the live phone route and competing providers, but only the mod knows which row owns the artwork. A preview cannot replace the phone picture or take control of an app.
+
+### Optional list navigation
+
+For a native list where one Up or Down moves the highlight exactly one row, use `Provider::preview_list(revision, rgba, previous, next)`. Set each flag only if the adjacent row exists and its artwork is known. Give every new selection a new revision, even when two items have identical art. Use `preview` for uncertain focus, submenus and anything that activates an item on movement. Hide the card immediately when leaving the list.
+
+Android displays separate buttons below the image. Each press targets the exact advertised card over the current WebSocket. The host checks the viewer, active native screen, focus, direction and a 150 ms freshness window before issuing one Up or Down on the next game tick. A successful key press spends that card’s ticket and sends one movement cue. There is no Select action, key repeat or retry. Older Android builds ignore the optional JPEG metadata.
 
 ### Garage Lens
 
@@ -77,7 +83,7 @@ python3 build_garage_lens.py /path/to/pengvin-community-mods \
     ~/.local/share/PengVIn/mods/garage-lens /path/to/test-profile/mods/garage-lens
 ```
 
-On hosts with PengVIn native watches, the modified mod also observes the title’s own phone message reads. This lets it start collecting the list before the title adds vehicles and catch focus changes between script ticks. It never removes a message or skips the game’s call. Without a watch, the original Luau poll can miss the opening or show the previous row. The list highlight in the game is authoritative.
+On hosts with PengVIn native watches, the modified mod also observes the title’s own phone message reads. This lets it start collecting the list before the title adds vehicles and catch focus changes between script ticks. It never removes a message or skips the game’s call. With an observed list, use **Previous** and **Next** under the image to browse adjacent vehicles. Without a watch, the card stays read-only and the original Luau poll can miss the opening or show the previous row. The list highlight in the game is authoritative.
 
 The offline build checks pinned sources, tests the modified library and copies your existing PNGs and INI file. Enable VISE and just one copy of Garage Lens in the test profile. Open My Vehicles and tap **Preview** at the bottom of the phone. The original mod determines which vehicles have artwork. While browsing, its desktop canvas supplies the same card to Android. Keep the [Garage Lens MIT notice](LICENSE-Garage-Lens-MIT.txt) and accompanying licenses with local builds. This SDK distributes no Garage Lens library or artwork.
 

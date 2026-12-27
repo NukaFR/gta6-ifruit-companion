@@ -165,7 +165,7 @@ Pairing links and [ADB extras](../android/README.md#install-and-prefill-via-adb)
 
 Open the paired app or tap the standby wallpaper to wake iFruit. Keep the game focused. **Tap or swipe up on the bottom handle** to open the controls sheet. It shows the actions available on the current page, stream presets and **Setup**.
 
-With the [optional Garage Lens build](../pengvin/ifruit-companion/sdk/README.md#garage-lens), open **Scooter Bros → My Vehicles**. Tap **Preview** on the bottom handle to expand the vehicle card. Tapping the picture does nothing. Close the sheet to return to the full list.
+With the [optional Garage Lens build](../pengvin/ifruit-companion/sdk/README.md#garage-lens), open **Scooter Bros → My Vehicles**. Tap **Preview** on the bottom handle to expand the vehicle card. Tap **Previous** or **Next** below the picture to move the highlight without choosing a vehicle. Dimmed buttons mark unavailable directions. If only the picture appears, use the original controls. Close the sheet to return to the full list.
 
 | Action | Gesture or button |
 | --- | --- |
