@@ -195,7 +195,7 @@ In The Contractor, open **More → Controls** and tap a binding to change it wit
 
 When a supported mod sends a notification, look above or beside the live iFruit picture. If there’s no room, a short preview appears in the controls handle. **Tap the handle** to read more above the controls. The preview leaves game controls in place and stays off the camera and view-only pages.
 
-The Contractor’s job texts appear when the game displays them. With supported versions of Real Garages VI, look for Marv’s texts when iFruit is put away. The SMS bubble plays the message sound. Fallback cards and tips stay quiet. A text can arrive even while Android says **Waiting for the game…**. Reading a preview leaves the message unread in the game. General gameplay tips stay on the PC.
+The Contractor’s job texts appear when the game displays them. With Real Garages VI 0.20.0-pengvin.1 or 0.17.2-pengvin.1, look for Marv’s texts when iFruit is put away. Reloading a save restores the conversation silently. The SMS bubble plays the message sound. Fallback cards and tips stay quiet. A text can arrive even while Android says **Waiting for the game…**. Reading a preview leaves the message unread in the game. General gameplay tips stay on the PC.
 
 ### Taking calls from standby
 

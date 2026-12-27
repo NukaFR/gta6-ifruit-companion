@@ -161,7 +161,7 @@ If your app temporarily repurposes a stock page, keep native touch. Prefer resto
 
 ## Incoming calls
 
-Use the standard PhoneComms `contact:call_incoming` API and the usual answer, decline and hangup callbacks. The companion recognises the exact PhoneComms sources shipped with VISE 0.9.10 and 0.9.7-pengvin.12. Its temporary adapter can offer these actions to Android while the paired app is on standby. Physical input takes priority. The adapter verifies the live call and invokes PhoneComms through the existing script path. It never synthesises gameplay keys or changes installed scripts.
+Use the standard PhoneComms `contact:call_incoming` API and the usual answer, decline and hangup callbacks. The companion recognises the exact PhoneComms sources shipped with VISE 1.1.0, 0.9.10 and 0.9.7-pengvin.12. Its temporary adapter can offer these actions to Android while the paired app is on standby. Physical input takes priority. The adapter verifies the live call and invokes PhoneComms through the existing script path. It never synthesises gameplay keys or changes installed scripts.
 
 When a tap matches the current call report, the host records when it arrived. PhoneComms allows up to 250 ms for delivery to the script, even if the call sends one more heartbeat during that time. A tap that already refers to the previous report when it reaches the host still has only 100 ms after renewal to arrive and reach the script.
 
@@ -214,7 +214,7 @@ To try it, copy [phone-offers.luau](tests/phone-offers.luau) into a disposable p
 
 ## Phone sounds
 
-Menus that use the companion input API get short navigation effects on Android. The default PhoneComms sounds on VISE 0.9.10 and 0.9.7-pengvin.12 also work without an extra event. Keep using your normal mute and custom sound options.
+Menus that use the companion input API get short navigation effects on Android. The default PhoneComms sounds on VISE 1.1.0, 0.9.10 and 0.9.7-pengvin.12 also work without an extra event. Keep using your normal mute and custom sound options.
 
 For a custom phone system, emit one optional event **after** the audio API accepts the corresponding effect. Skip muted sounds, spoken lines, custom ringtones, previews, failures and redraws. The sound has no effect on call controls.
 

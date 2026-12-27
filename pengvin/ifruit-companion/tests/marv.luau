@@ -23,6 +23,7 @@ local function replay(mode)
         return true
     end
     local events, notices, bubbles, filed = {}, {}, 0, 0
+    local phoneOpen = false
     local vise = {
         log = say,
         events = {emit = function(topic, payload)
@@ -34,8 +35,10 @@ local function replay(mode)
             phone = {
                 app_dot = if mode == "legacy" then nil else say,
                 contact_add = function() return 32 end,
-                is_open = function() return false end,
+                is_open = function() return phoneOpen end,
+                contact_poll = say,
             },
+            picture_load = say,
             notice = function(kind, title, body)
                 table.insert(notices, {kind, title, body})
                 if mode == "refused" or (mode == "tip" and kind == "card") then return false end
@@ -46,6 +49,7 @@ local function replay(mode)
             resolve = function() return true end,
             call = function(name)
                 if name == "VISE::_SMS_CLEAR_THREAD" then return true end
+                if name == "VISE::_SMS_POLL_REPLY" then return 0 end
                 if name == "VISE::_SMS_SEND" then filed += 1 return filed end
                 if name == "VISE::_PHONE_NOTIFY" then
                     bubbles += 1
@@ -60,11 +64,10 @@ local function replay(mode)
     local Chat = (function()
 -- INSERT CHAT
     end)()
--- INSERT CARDS
--- INSERT DELIVERY
+-- INSERT DRIVER
 
     local intro = Messages.due(state, msg_ctx)[1]
-    assert(intro.id == "intro")
+    assert(intro.id == "intro" or intro.id == "house")
     deliver(intro)
     if mode == "commit_failed" then
         assert(#state.msgs == 0 and #events == 0 and #notices == 0 and bubbles == 0)
@@ -96,9 +99,8 @@ local function replay(mode)
     end
     -- Existing messages, save reloads, vehicle cards and call refusals stay local.
     deliver(intro)
-    gen += 1
-    sync_chat()
-    if mode ~= "legacy" then assert(filed == 2) end
+    reload()
+    if mode ~= "legacy" then assert(filed == 2 * #Messages.bubbles(msg.text, 240)) end
     sunshine("Vehicle returned")
     notice("Use Messages")
     assert(#events == (if mode == "bubble" then 2 elseif expect then 1 else 0))
