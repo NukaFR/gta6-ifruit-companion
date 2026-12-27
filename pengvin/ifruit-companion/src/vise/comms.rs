@@ -52,12 +52,13 @@ local function phone_sound(cue: number)
         let head = format!("local function {name}(call: CallState)");
         edit(&mut s, &head, &format!("{head}\n    release_ring(call)"))?;
     }
-    // Retain the mod's per-message vibration choice on the existing
+    // Retain the mod's preview duration and vibration choice on the existing
     // notification. Sound and silent delivery still use their own paths.
     edit(
         &mut s,
         r#"    emit("vise.phone.notify", payload)"#,
         r#"    if o.vibrate == false then payload.vibrate = false end
+    if seconds > 0 and seconds ~= 4 then payload.duration_ms = math.floor(seconds * 1000) end
     emit("vise.phone.notify", payload)"#,
     )?;
     if native_sms_sound {
@@ -343,16 +344,18 @@ end
 assert(contact:notify("Private body"))
 expect("message")
 assert(#notices == 1 and notices[1].vibrate == nil)
-assert(contact:send_text("SMS", {vibrate=false}))
+assert(contact:send_text("SMS", {vibrate=false, seconds=2.75}))
 assert(#notices == 2 and notices[2].vibrate == false, "SMS opted out of vibration")
 expect("message")
 assert(#sounds == 2 and sounds[1] == 0x175D347A and sounds[2] == 0x175D347A)
 assert(contact:send_text("silent", {silent=true}))
 assert(#notices == 2, "silent text sent a preview")
-assert(contact:notify("muted", {sound=false, vibrate=false}))
+assert(contact:notify("muted", {sound=false, vibrate=false, seconds=8}))
 assert(#notices == 3 and notices[3].vibrate == false, "notification opted out of vibration")
 assert(contact:notify("custom", {sound="custom.wav"}))
 assert(#notices == 4 and notices[4].vibrate == nil, "an earlier opt-out muted a later notice")
+assert(notices[1].duration_ms == nil and notices[4].duration_ms == nil)
+assert(notices[2].duration_ms == 2750 and notices[3].duration_ms == 8000)
 assert(#cues == 0 and #sounds == 2 and files[1] == "custom.wav")
 assert(contact:send_text("disabled", {sound=false}))
 assert(contact:send_text("custom", {sound="sms.wav"}))

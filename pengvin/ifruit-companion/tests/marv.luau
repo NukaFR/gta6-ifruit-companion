@@ -85,6 +85,7 @@ local function replay(mode)
             assert(events[2][1] == "ifruit:sound_v1" and events[2][2].cue == "message")
         end
         local payload = events[1][2]
+        assert(payload.duration_ms == 8000)
         assert(payload.name == Messages.from.name and payload.id == "marv" and payload.body == msg.preview)
     else
         assert(#events == 0)

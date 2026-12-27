@@ -66,6 +66,7 @@ end"#,
 
 // Only deliver() knows a new message was committed. Chat.sync also runs
 // on load, when it silently reconstructs the entire conversation.
+// Both pinned versions use eight seconds for the SMS bubble and fallback card.
 fn delivery(s: &mut String, prefix: &str) -> Option<()> {
     edit(
         s,
@@ -76,7 +77,7 @@ fn delivery(s: &mut String, prefix: &str) -> Option<()> {
             r#"local sms = Chat.bubble(m.preview, {prefix}picture("marv"))
 	local shown = sms or {prefix}notice(m.preview)
 	if shown == true and type(vise.events) == "table" and type(vise.events.emit) == "function" then
-		pcall(vise.events.emit, "ifruit:notice_v1", {{id="marv", name=Messages.from.name, body=m.preview}})
+		pcall(vise.events.emit, "ifruit:notice_v1", {{id="marv", name=Messages.from.name, body=m.preview, duration_ms=8000}})
 		if sms then pcall(vise.events.emit, "ifruit:sound_v1", {{cue="message"}}) end
 	end"#
         ),

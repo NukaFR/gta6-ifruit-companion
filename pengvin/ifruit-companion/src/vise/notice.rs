@@ -25,10 +25,12 @@ struct Event {
     // Only the boolean false on a message changes the default.
     #[serde(default)]
     vibrate: Value,
+    #[serde(default)]
+    duration_ms: Value,
 }
 
 enum Source {
-    Message { vibrate: bool },
+    Message { vibrate: bool, yield_at: Instant },
     Call,
     TitleRing,
 }
@@ -182,7 +184,10 @@ impl Notices {
             if let TitleRing::Confirmed(until) = slot.ring {
                 if now >= until {
                     slot.ring = TitleRing::Shown;
-                } else if slot.current.is_none() {
+                } else if slot.current.as_ref().is_none_or(|banner| {
+                    // Never make the native call wait longer than a default preview.
+                    matches!(banner.source, Source::Message { yield_at, .. } if now >= yield_at)
+                }) {
                     slot.ring = TitleRing::Shown;
                     slot.show(Banner {
                         source: Source::TitleRing,
@@ -217,22 +222,31 @@ impl Notices {
             return;
         }
         let incoming = event.direction.as_deref() == Some("in");
-        let (source, body, seconds) = match topic {
+        let (source, body, duration) = match topic {
             // The public event does not distinguish app notices from SMS.
             NOTIFY | PREVIEW => {
                 let body = plain(event.body.as_deref().unwrap_or_default(), 240);
                 if body.is_empty() {
                     return;
                 }
+                let default = Duration::from_secs(4);
+                // VISE accepts up to a minute. The handset accepts at most ten seconds.
+                let duration = event
+                    .duration_ms
+                    .as_u64()
+                    .filter(|ms| (1..=60_000).contains(ms))
+                    .map(|ms| Duration::from_millis(ms.min(10_000)))
+                    .unwrap_or(default);
                 (
                     Source::Message {
+                        yield_at: now + default,
                         vibrate: event.vibrate != false,
                     },
                     body,
-                    4,
+                    duration,
                 )
             }
-            CALL_STARTED if incoming => (Source::Call, String::new(), 10),
+            CALL_STARTED if incoming => (Source::Call, String::new(), Duration::from_secs(10)),
             CALL_ENDED if incoming => {
                 let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
                 // Contact IDs are local to each script. PhoneComms snapshots
@@ -251,7 +265,7 @@ impl Notices {
         };
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         slot.expire(now);
-        let until = now + Duration::from_secs(seconds);
+        let until = now + duration;
         if matches!(source, Source::Call) {
             slot.ring = TitleRing::Idle;
             slot.incoming = Some(Incoming {
@@ -331,7 +345,7 @@ impl Notices {
                 "body": n.body,
                 "remaining_ms": n.until.saturating_duration_since(now).as_millis().clamp(1, 10_000) as u32,
             });
-            if matches!(n.source, Source::Message { vibrate: false }) {
+            if matches!(n.source, Source::Message { vibrate: false, .. }) {
                 notice["vibrate"] = false.into();
             }
             notice
@@ -345,6 +359,59 @@ mod tests {
 
     const MESSAGE: &str =
         r#"{"id":"contact_one","native_id":1827,"name":"Corner Shop","body":"Open now"}"#;
+
+    #[test]
+    fn messages_use_bounded_milliseconds_without_restarting_on_status_reads() {
+        let t = Instant::now();
+        let mut msg: Value = serde_json::from_str(MESSAGE).unwrap();
+        for topic in [NOTIFY, PREVIEW] {
+            for (duration, expected) in [
+                (json!(2750), 2750),
+                (json!(8000), 8000),
+                (json!(12000), 10000),
+                (json!(60000), 10000),
+                (json!(60001), 4000),
+                (json!(0), 4000),
+                (json!(-1), 4000),
+                (json!(2.75), 4000),
+                (json!("8000"), 4000),
+                (Value::Null, 4000),
+                (json!(false), 4000),
+            ] {
+                let n = Notices::with_sequence(0);
+                msg["duration_ms"] = duration;
+                n.receive(topic, &msg.to_string(), t);
+                let status = n.json(t);
+                assert_eq!(status["remaining_ms"], expected);
+                assert!(status.get("duration_ms").is_none());
+                let end = t + Duration::from_millis(expected);
+                assert_eq!(n.json(end - Duration::from_millis(1))["remaining_ms"], 1);
+                assert_eq!(n.id(end), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn long_previews_do_not_extend_the_wait_for_a_call() {
+        let t = Instant::now();
+        let n = Notices::with_sequence(0);
+        let mut msg: Value = serde_json::from_str(MESSAGE).unwrap();
+        msg["duration_ms"] = json!(12000);
+        n.receive(PREVIEW, &msg.to_string(), t);
+        n.title_ring(Some(15), Some(Cue::Ring), t + Duration::from_secs(1));
+        assert_eq!(n.json(t + Duration::from_secs(3))["kind"], "notice");
+        let handoff = t + Duration::from_secs(4);
+        n.title_ring(Some(15), None, handoff);
+        assert_eq!(n.json(handoff)["kind"], "ring");
+        assert_eq!(n.json(handoff)["remaining_ms"], 7000);
+        n.title_ring(Some(-1), Some(Cue::End), handoff);
+        n.receive(NOTIFY, &msg.to_string(), handoff);
+        let mut call: Value = serde_json::from_str(CALL).unwrap();
+        call["duration_ms"] = json!(100);
+        n.receive(CALL_STARTED, &call.to_string(), handoff);
+        assert_eq!(n.json(handoff)["kind"], "call");
+        assert_eq!(n.json(handoff)["remaining_ms"], 10000);
+    }
 
     #[test]
     fn only_explicit_message_opt_out_suppresses_vibration() {

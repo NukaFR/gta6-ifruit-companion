@@ -34,7 +34,11 @@ let _ = host.events().emit("ifruit:notice_v1",
     r#"{"id":"harbor","name":"Harbor Club","body":"Dock open"}"#, 0);
 ```
 
-Use an ID of 1–64 ASCII letters, digits, hyphens or underscores. Keep the name within 64 UTF-8 bytes and the message within 240. Send plain text suitable for the paired user. The four-second preview grants no controls and plays no sound. Include `"vibrate":false` to suppress the Android preview vibration for this message. Omitting it respects the user’s haptic settings. Older clients may ignore this field. Skip silent inbox updates, private data, repeated draws and alerts already handled by PhoneComms.
+Use an ID of 1–64 ASCII letters, digits, hyphens or underscores. Keep the name within 64 UTF-8 bytes and the message within 240. Send plain text suitable for the paired user. The preview grants no controls and plays no sound.
+
+Set `duration_ms` to a whole number from 1 to 60000 to match the game notification. The handset shows a preview for at most ten seconds. Missing or invalid durations use four seconds. Reconnecting does not restart the timer.
+
+Include `"vibrate":false` to suppress the Android preview vibration for this message. Omitting it respects the user’s haptic settings. Older clients may ignore this field. Skip silent inbox updates, private data, repeated draws and alerts already handled by PhoneComms.
 
 ## Phone sounds
 

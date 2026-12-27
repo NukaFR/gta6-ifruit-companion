@@ -150,9 +150,9 @@ index 36f6af6..9cc94b9 100644
  local tagGroup = {}
  local smsSaid = false
 +-- Mirror only the visible SMS fields. Calls and generic cards have separate semantics.
-+local function mirrorText(name, body, audible)
++local function mirrorText(name, body, audible, ms)
 +  if not vise.events or type(vise.events.emit) ~= "function" then return end
-+  pcall(vise.events.emit, "ifruit:notice_v1", {id="vicenet", name=name, body=body})
++  pcall(vise.events.emit, "ifruit:notice_v1", {id="vicenet", name=name, body=body, duration_ms=ms})
 +  if audible then pcall(vise.events.emit, "ifruit:sound_v1", {cue="message"}) end
 +end
  local function run(e)
@@ -186,13 +186,13 @@ index 36f6af6..9cc94b9 100644
 +      okc, res = pcall(vise.native.call, "VISE::_PHONE_NOTIFY", "u32,buf,buf,buf,u32,u64,u32->u32", 0, cstr(shortTitle), cstr(shortTitle), cstr(shortBody), flags, 0, ms)
      end
      if okc and type(res) == "number" and res > 0 then
-+      if smsTitle then mirrorText(smsTitle, smsBody, true) end
++      if smsTitle then mirrorText(smsTitle, smsBody, true, ms) end
        if req ~= "" then answer(req, 0) end
        return
 @@ -9475,4 +9507,5 @@ local function run(e)
      return
    end
-+  if smsTitle and type(id) == "number" and id > 0 then mirrorText(smsTitle, smsBody, false) end
++  if smsTitle and type(id) == "number" and id > 0 then mirrorText(smsTitle, smsBody, false, math.floor(secs * 1000)) end
    if tag ~= nil then tags[tag] = id end
    if list ~= nil and req ~= "" then
 @@ -9685,4 +9718,6 @@ void appStore(bool phone, const char* s) {

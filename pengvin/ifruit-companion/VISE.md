@@ -258,7 +258,11 @@ If you use PhoneComms, its ordinary notifications already reach the handset. For
 
 On supported PhoneComms builds, `contact:notify` and `contact:send_text` with `{vibrate = false}` suppress the Android preview vibration. The sound setting is independent. Use `{silent = true}` on `send_text` for inbox-only delivery.
 
-To test this in a disposable VISE profile, run [phone-notice-feedback.luau](tests/phone-notice-feedback.luau) with Android phone sounds and haptics enabled. Keep iFruit open until all three messages arrive, then stow it and leave the companion on standby. Each pass should show three previews. The first is quiet, the second chimes, and the last chimes and vibrates.
+Use the PhoneComms `seconds` option to set the preview duration. The handset defaults to four seconds and caps long messages at ten seconds. A longer preview does not extend the wait for an incoming call.
+
+In a disposable profile, [phone-notice-timing.luau](tests/phone-notice-timing.luau) sends a two-second notification followed by an eight-second text. Keep the live phone open until both expire, then stow it to repeat the test on standby.
+
+To test vibration in a disposable VISE profile, run [phone-notice-feedback.luau](tests/phone-notice-feedback.luau) with Android phone sounds and haptics enabled. Keep iFruit open until all three messages arrive, then stow it and leave the companion on standby. Each pass should show three previews. The first is quiet, the second chimes, and the last chimes and vibrates.
 
 ```luau
 vise.events.emit("ifruit:notice_v1", {

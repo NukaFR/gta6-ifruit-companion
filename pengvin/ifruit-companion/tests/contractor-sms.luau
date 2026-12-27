@@ -27,10 +27,11 @@ local function step()
     clock += 4
     tip_step()
 end
-local function check(index, body)
+local function check(index, body, ms)
     assert(#sent == index and sent[index][1] == "ifruit:notice_v1")
     assert(cues == index, "expected one sound for each accepted job text")
     local p = sent[index][2]
+    assert(p.duration_ms == ms)
     assert(p.id == "contractor" and p.name == CONFIG.app_name and p.body == body)
 end
 
@@ -38,7 +39,7 @@ sms("Contract complete", 12)
 tell("CONTRACTOR: ordinary tip", 8)
 assert(#sent == 0 and cues == 0)
 step()
-check(1, "Contract complete")
+check(1, "Contract complete", 12000)
 assert(shown[1][3] == "CONTRACTOR: Contract complete" and shown[1][4] == 12)
 tip_step()
 assert(#shown == 1)
@@ -53,13 +54,13 @@ assert(#sent == 1 and cues == 1 and #shown == 6)
 
 CONFIG.texts = "card"
 sms("Card")
-check(2, "Card")
+check(2, "Card", 10000)
 assert(shown[7][1] == "card" and shown[7][2] == CONFIG.app_name)
 accept.card = false
 sms("Fallback")
 assert(#sent == 2 and cues == 2)
 step()
-check(3, "Fallback")
+check(3, "Fallback", 7000)
 accept.tip = false
 sms("Both failed")
 step()

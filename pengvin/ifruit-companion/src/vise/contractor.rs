@@ -119,9 +119,13 @@ fn sms(s: &mut String) -> Option<()> {
     edit(
         s,
         "local function sms(body, secs)",
-        r#"local function phone_sms(body)
+        r#"local function phone_sms(body, seconds)
 	if type(vise.events) == "table" and type(vise.events.emit) == "function" then
-		pcall(vise.events.emit, "ifruit:notice_v1", {id="contractor", name=CONFIG.app_name, body=body})
+		local payload = {id="contractor", name=CONFIG.app_name, body=body}
+		if type(seconds) == "number" and seconds > 0 and seconds <= 60 then
+			payload.duration_ms = math.floor(seconds * 1000)
+		end
+		pcall(vise.events.emit, "ifruit:notice_v1", payload)
 		pcall(vise.events.emit, "ifruit:sound_v1", {cue="message"})
 	end
 end
@@ -138,12 +142,12 @@ local function sms(body, secs)"#,
         s,
         r#"log("text: " .. body)"#,
         r#"log("text: " .. body)
-		phone_sms(body)"#,
+		phone_sms(body, secs or 10)"#,
     )?;
     edit(
         s,
         "if tip_id == nil and not tip_told then",
-        r#"if tip_id ~= nil and t.phone_sms then phone_sms(t.phone_sms) end
+        r#"if tip_id ~= nil and t.phone_sms then phone_sms(t.phone_sms, t[2]) end
 	if tip_id == nil and not tip_told then"#,
     )
 }
