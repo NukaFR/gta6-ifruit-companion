@@ -70,7 +70,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private CheckBox natural, haptics, sounds, hints, portrait, legacy;
     private TextView gestureHint, viewOnlyLabel;
     private EditText phoneText;
-    private AlertDialog catalogDialog;
+    private EditText catalogText;
+    private CompanionClient.Status catalogPage;
     private long fieldRoute;
     private long fieldBusyUntil;
     private long openingSince = -1;
@@ -265,6 +266,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         bindKey(R.id.btnRb, "RB");
         bindKey(R.id.btnAction, "X");
         bindKey(R.id.btnY, "Y");
+        catalogText = findViewById(R.id.catalogText);
+        bindSheetAction(R.id.catalogClear, () -> applyCatalogSearch(true));
+        bindSheetAction(R.id.catalogCancel, this::closeControls);
+        bindSheetAction(R.id.catalogApply, () -> applyCatalogSearch(false));
+        catalogText.setOnEditorActionListener((v, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+            applyCatalogSearch(false);
+            return true;
+        });
         phoneText = findViewById(R.id.phoneText);
         // Immersive windows may draw behind the IME even with adjustResize.
         // Move only the controls, keeping the video and touch mapping fixed.
@@ -272,7 +282,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             int keyboard = android.os.Build.VERSION.SDK_INT >= 30
                     ? insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
                     : Math.max(0, insets.getSystemWindowInsetBottom() - insets.getStableInsetBottom());
-            boolean typing = fieldRoute != 0 && keyboard > 0;
+            boolean typing = (fieldRoute != 0 || catalogPage != null) && keyboard > 0;
             v.setPadding(0, 0, 0, typing ? keyboard : 0);
             int tools = typing ? View.GONE : View.VISIBLE;
             findViewById(R.id.btnSetup).setVisibility(tools);
@@ -722,7 +732,6 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void endSession(boolean stow) {
-        closeCatalogSearch();
         liveNotice.clear();
         notices.stop(sleeping && session != null);
         closeControls();
@@ -1212,7 +1221,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (!liveScreen()) return;
         appGeneration++;
         cancelGesture();
-        feedback(HapticFeedbackConstants.CONTEXT_CLICK);
+        if (catalogPage == null) feedback(HapticFeedbackConstants.CONTEXT_CLICK);
         controls.setVisibility(View.VISIBLE);
         controls.requestApplyInsets();
         liveNotice.position();
@@ -1221,6 +1230,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         sheet.animate().translationY(0).setDuration(170).start();
         // Only an explicit opening on this rendered field can summon the IME.
         // A page change while the sheet is open must never steal focus.
+        if (catalogPage != null) {
+            CompanionClient.Status page = catalogPage;
+            catalogText.post(() -> {
+                if (page == catalogPage && catalogText.isShown() && hasWindowFocus()
+                        && catalogReady(page) && catalogText.requestFocus())
+                    getSystemService(InputMethodManager.class).showSoftInput(catalogText, 0);
+            });
+            return;
+        }
         long route = fieldRoute;
         PhoneSession current = session;
         if (route != 0 && current.canEdit(route, now())) {
@@ -1315,12 +1333,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void clearDraft() {
-        if (phoneText == null) return;
-        if (phoneText.hasFocus()) {
-            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(phoneText.getWindowToken(), 0);
-            phoneText.clearFocus();
+        clearDraft(phoneText);
+    }
+
+    private void clearDraft(EditText field) {
+        if (field == null) return;
+        if (field.hasFocus()) {
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(field.getWindowToken(), 0);
+            field.clearFocus();
         }
-        if (phoneText.length() != 0) phoneText.setText("");
+        if (field.length() != 0) field.setText("");
     }
 
     private void updateFieldButtons() {
@@ -1383,6 +1405,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void closeControls() {
+        if (catalogPage != null) {
+            catalogPage = null;
+            clearDraft(catalogText);
+            catalogText.setError(null);
+            findViewById(R.id.catalogPanel).setVisibility(View.GONE);
+            findViewById(R.id.regularPanel).setVisibility(View.VISIBLE);
+            controls.requestApplyInsets();
+        }
         clearDraft();
         controls.setVisibility(View.GONE);
         liveNotice.position();
@@ -1949,68 +1979,39 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void closeCatalogSearch() {
-        if (catalogDialog != null) catalogDialog.dismiss();
-        catalogDialog = null;
+        if (catalogPage != null) closeControls();
+    }
+
+    private boolean catalogReady(CompanionClient.Status page) {
+        return page != null && wsClient != null && wsOpen && wsClient.currentStatus(page)
+                && canTouch() && session.canSearch(page.routeId, now());
     }
 
     private boolean openCatalogSearch(float x, float y) {
-        PhoneSession current = session;
-        WsClient ws = wsClient;
-        CompanionClient.Status page = current.status;
-        if (page.catalogSearch == null || ws == null || !wsOpen || !ws.currentStatus(page)
-                || !current.canSearch(rawRoute, now()) || !insideSearch(page.catalogSearch, rawStartX, rawStartY)
+        CompanionClient.Status page = session.status;
+        if (page.catalogSearch == null || rawRoute != page.routeId || !catalogReady(page)
+                || !insideSearch(page.catalogSearch, rawStartX, rawStartY)
                 || !insideSearch(page.catalogSearch, x, y)) return false;
-        // Cancel the contact before giving focus to the IME. No game key is pressed.
+        // Keep the activity window focused so a text can chime above the keyboard.
         sendRawTouch(x, y, false, true);
-        EditText input = new EditText(this);
-        input.setHint("Name, make or model ID");
-        input.setSingleLine(true);
-        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
-                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-        input.setSaveEnabled(false);
-        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Search catalog")
-                .setMessage("Replace the filter with up to 20 letters, numbers, spaces or hyphens.")
-                .setView(input)
-                .setPositiveButton("Search", null)
-                .setNeutralButton("Clear", null)
-                .setNegativeButton("Cancel", null)
-                .create();
-        catalogDialog = dialog;
-        dialog.setOnDismissListener(ignored -> {
-            input.setText("");
-            if (catalogDialog == dialog) catalogDialog = null;
-        });
-        dialog.setOnShowListener(ignored -> {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v ->
-                    applyCatalogSearch(dialog, current, ws, page, ""));
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                String draft = input.getText().toString();
-                if (draft.trim().isEmpty() || !PhoneSession.validSearch(draft)) {
-                    input.setError("Use 1–20 characters (A–Z, 0–9, space or hyphen)");
-                    return;
-                }
-                applyCatalogSearch(dialog, current, ws, page, draft);
-            });
-            input.setOnEditorActionListener((v, action, event) -> {
-                if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
-                return true;
-            });
-        });
-        input.requestFocus();
-        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-        dialog.show();
+        catalogPage = page;
+        findViewById(R.id.regularPanel).setVisibility(View.GONE);
+        findViewById(R.id.catalogPanel).setVisibility(View.VISIBLE);
+        openControls();
         return true;
     }
 
-    private void applyCatalogSearch(AlertDialog dialog, PhoneSession current, WsClient ws,
-                                    CompanionClient.Status page, String query) {
-        if (catalogDialog != dialog) return;
-        closeCatalogSearch();
+    private void applyCatalogSearch(boolean clear) {
+        CompanionClient.Status page = catalogPage;
+        if (!hasWindowFocus() || !catalogText.isShown() || !catalogReady(page)) return;
+        String query = clear ? "" : catalogText.getText().toString();
+        if (!clear && (query.trim().isEmpty() || !PhoneSession.validSearch(query))) {
+            catalogText.setError("Use 1–20 characters (A–Z, 0–9, space or hyphen)");
+            return;
+        }
+        PhoneSession current = session;
+        WsClient ws = wsClient;
+        closeControls();
         long at = now();
         commands.execute(() -> {
             if (!ws.sendSearch(page, query, () -> ws == wsClient && current.canSearch(page.routeId, now())

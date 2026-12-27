@@ -62,6 +62,13 @@ class Fixture(BaseHTTPRequestHandler):
                     header = self.rfile.read(2)
                     if len(header) != 2 or header[0] == 0x88:
                         break
+                    # A real handset may spend a full idle interval in the IME.
+                    # Answer the client's masked empty ping just like the live host.
+                    if header == b'\x89\x80':
+                        if len(self.rfile.read(4)) != 4:
+                            break
+                        self.connection.sendall(b'\x8a\x00')
+                        continue
                     size = header[1] & 127
                     if header[0] != 0x81 or not header[1] & 128 or size >= 126:
                         server.events.append(('/api/ws', {'opcode': header[0] & 15}))
@@ -136,6 +143,8 @@ class Fixture(BaseHTTPRequestHandler):
                       view_only=server.view_only, camera=server.camera, ws=server.ws, header_auth=True)
         if server.menu_touch:  # Older servers omit the field entirely.
             status['menu_touch'] = True
+        if getattr(server, 'catalog_search', None):
+            status.update(confirm_touch=True, catalog_search=server.catalog_search)
         if hasattr(server, 'swipe_pages'):
             status['swipe_pages'] = server.swipe_pages
         if getattr(server, 'tap_select', False):
@@ -1225,6 +1234,77 @@ def test_waiting_notice(f, sounds):
     print('First text while loading, dismissal, disconnect and one automatic wake passed', flush=True)
 
 
+def test_catalog_editor(f, sounds):
+    """An incoming message can chime above a draft without activating the game."""
+    original_menu = f.menu_touch
+    active, streams = f.ws_connection, f.streams
+
+    def push():
+        push_json(f, dict(Fixture.status(f), t='status'))
+
+    def page(route):
+        f.image = HOME[:2] + b'\xff\xef\x00\x10IFRT1:%08X' % route + HOME[2:]
+        f.frame_route = route
+        push()
+        time.sleep(.55)
+
+    def draft(word):
+        tap(views()['stream'])
+        wait_for(lambda: 'catalogText' in views())
+        editor = views()
+        assert editor['catalogText'].get('focused') == 'true'
+        assert not {'btnSelect', 'btnBack', 'btnLock', 'phoneText'} & editor.keys()
+        assert [(cmd.get('t'), cmd.get('down'), cmd.get('cancel')) for _, cmd in f.events] == [
+            ('touch', 1, None), ('touch', 0, 1)], f.events
+        f.events.clear()
+        shell('input', 'text', word)
+
+    f.events.clear()
+    f.menu_touch = True
+    f.catalog_search = dict(left=50, top=400, right=950, bottom=600)
+    page(49)
+    draft('comet')
+    f.stow_notice = (time.monotonic() + 10,
+                     dict(id=307, kind='notice', name='Marina', body='Meet by the pier'))
+    push()
+    sounds.send(9600, 'message')
+    sounds.expect('message')
+    editor = views()
+    assert editor['liveBody'].get('text') == 'Meet by the pier'
+    assert editor['catalogText'].get('focused') == 'true'
+    assert editor['catalogText'].get('text') == 'comet'
+    assert int(re.findall(r'\d+', editor['liveCard'].get('bounds'))[3]) <= int(
+        re.findall(r'\d+', editor['sheet'].get('bounds'))[1])
+    capture('catalog-message')
+    push()
+    sounds.send(9600, 'message')
+    sounds.expect()
+    assert not f.events
+    tap(editor['catalogApply'])
+    wait_for(lambda: 'catalogText' not in views())
+    assert f.events == [('/api/ws', dict(t='catalog_search', route_id=49, text='COMET'))], f.events
+    f.events.clear()
+    f.stow_notice = None
+    page(50)
+    draft('stale')
+    page(51)
+    assert 'catalogText' not in views() and not f.events
+    draft('cancel')
+    tap(views()['catalogCancel'])
+    wait_for(lambda: 'sheet' not in views())
+    assert not f.events
+    draft('reset')
+    tap(views()['catalogClear'])
+    wait_for(lambda: 'sheet' not in views())
+    assert f.events == [('/api/ws', dict(t='catalog_search', route_id=51, text=''))], f.events
+    f.events.clear()
+    f.catalog_search = None
+    f.menu_touch = original_menu
+    page(52)
+    assert f.streams == streams and f.ws_connection is active
+    print('Keyboard message audio, preview, scoped submission, page change, cancel and clear passed', flush=True)
+
+
 def test_live_notices(f, sounds, card):
     """Alerts must fit around the drawn, route-stamped phone without stealing a gesture."""
     active, streams = f.ws_connection, f.streams
@@ -1518,9 +1598,10 @@ def test_standby_notices(f, launch, sounds):
                 and not {'noticeName', 'noticeBody', 'noticeCard', 'callCard', 'offerCard', 'handle'} & ui.keys())
 
     # Reopen against a capable host, initially waiting on the game.
-    f.frame_route = 52
-    f.image = HOME[:2] + b'\xff\xef\x00\x10IFRT1:00000034' + HOME[2:]
+    f.frame_route = 48
+    f.image = HOME[:2] + b'\xff\xef\x00\x10IFRT1:00000030' + HOME[2:]
     test_waiting_notice(f, sounds)
+    test_catalog_editor(f, sounds)
     test_live_notices(f, sounds, card)
     f.image, f.frame_route = HOME, None
     notice = dict(id=1, kind='notice', name='Test', body='Meet me at the marina', remaining_ms=10000)
