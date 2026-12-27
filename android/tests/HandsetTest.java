@@ -5,6 +5,26 @@ public class HandsetTest {
         if (!ok)
             throw new AssertionError();
     }
+    static void checkGyroRate(int hz) {
+        Handset.Gyro g = new Handset.Gyro();
+        float dt = 1f / hz;
+        double raw = 0, filtered = 0, angle = 0, previous = 0;
+        // Two seconds of 10 Hz tremor, followed by a one-radian pan and settling.
+        for (int i = 1; i <= hz * 4; i++) {
+            double shake = i <= hz * 3 ? .003 * Math.sin(20 * Math.PI * i / hz) : 0;
+            double position = shake + Math.min(1, Math.max(0, (double) i / hz - 2));
+            angle += g.step((float) (position - previous), dt);
+            previous = position;
+            if (i > hz && i <= hz * 2) {
+                raw += position * position;
+                filtered += angle * angle;
+            }
+        }
+        check(filtered < raw * .09); // Less than 30% of the original RMS movement.
+        check(Math.abs(angle - 1) < .0001);
+        g.step(.01f, dt);
+        check(g.step(.2f, .25f) == 0 && g.step(0, dt) == 0);
+    }
     public static void main(String[] args) {
         check(Handset.showCall("abc", "abc", 999, 1000, false));
         check(!Handset.showCall("abc", "abc", 1000, 1000, false));
@@ -19,6 +39,7 @@ public class HandsetTest {
         check(Handset.yawWeight(1f) == 0 && Handset.yawWeight(-1f) == 0);
         check(Handset.yawWeight(0f) == 1 && Handset.yawWeight(.9f) == 1);
         check(Handset.yawWeight(.98f) > 0 && Handset.yawWeight(.98f) < 1);
+        for (int hz : new int[] {50, 60, 90, 120, 200}) checkGyroRate(hz);
         Handset.Gyro g = new Handset.Gyro();
         float sum = 0, shake = 0;
         for (int i = 0; i < 100; i++) {

@@ -280,7 +280,7 @@ extern "C" fn companion_tick(menu: bool) -> State {
     let play = play && (phone_companion::is_phone_visible() || unsafe { gameplay_visible() });
     PLAY.store(play, Ordering::Relaxed);
     if let Some(bridge) = ifruit::INSTANCE.get() {
-        phone_touch::observer::sample(bridge, play, &|hash, args| {
+        phone_touch::observer::sample(bridge, play, false, &|hash, args| {
             let mut out = [0; 2];
             // SAFETY: synchronous VISE tick and a fixed two-cell return buffer.
             unsafe { companion_read_native(hash, args.as_ptr(), args.len(), out.as_mut_ptr()) }

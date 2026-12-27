@@ -60,7 +60,9 @@ public final class IncomingCallActivity extends Activity {
         name.setTypeface(Typeface.DEFAULT_BOLD);
         text(root, call.actionable() ? "iFruit Companion" : "Answer in the game", 16, 0xffc7c6dc);
         actions = new LinearLayout(this);
-        actions.setGravity(Gravity.CENTER);
+        // Center horizontally only. Vertical centering adds the child's
+        // top margin twice and clips the bottom of the button row.
+        actions.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         root.addView(actions);
         if (call.actionable()) {
             action("Decline", "DECLINE", 0xffb22b40);

@@ -1161,13 +1161,13 @@ impl NativeMod for Companion {
         } else {
             None
         };
-        phone_touch::observer::sample(&self.bridge, sample.is_some(), &|hash, args| {
-            // SAFETY: script tick, read-only native calls with at most two result cells.
-            unsafe { self.host.natives().call::<2>(hash, args) }
-        });
         let state_sample = sample.map(|(_, a, s, m, c, f)| (a, s, m, c, f));
         let mut history = self.phone_history.lock().unwrap();
         let (last, opening) = &mut *history;
+        // Publish the selected tone in the same tick as the title ring
+        // notice, even if we just sampled the inbox. Retire it promptly too.
+        let ring_transition =
+            matches!(state_sample, Some((_, 15, ..))) != matches!(*last, Some((_, 15, ..)));
         if state_sample != *last {
             *last = state_sample;
             if let Some((active, state, mode, cell_cam, fp_cam)) = state_sample {
@@ -1190,6 +1190,15 @@ impl NativeMod for Companion {
             PhoneStatus::default()
         };
         drop(history);
+        phone_touch::observer::sample(
+            &self.bridge,
+            sample.is_some(),
+            ring_transition,
+            &|hash, args| {
+                // SAFETY: script tick, read-only native calls with at most two result cells.
+                unsafe { self.host.natives().call::<2>(hash, args) }
+            },
+        );
         self.bridge.ready.store(ready, Ordering::Relaxed);
         let cell_cam = state_sample.is_some_and(|(_, _, _, cell_cam, _)| cell_cam);
         let fp_cam = state_sample.is_some_and(|(_, _, _, _, fp_cam)| fp_cam);

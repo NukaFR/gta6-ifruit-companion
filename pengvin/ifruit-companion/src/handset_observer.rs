@@ -10,6 +10,7 @@ static PROVIDER: AtomicU64 = AtomicU64::new(0);
 static TONE: Mutex<Ring> = Mutex::new(Ring {
     handle: None,
     packed: 0,
+    confirmed: false,
 });
 static TRACE: AtomicBool = AtomicBool::new(false);
 static REGISTRY: AtomicBool = AtomicBool::new(false);
@@ -109,6 +110,7 @@ const RINGS: [u32; 10] = [
 struct Ring {
     handle: Option<u32>,
     packed: u64,
+    confirmed: bool,
 }
 impl Ring {
     fn created(&mut self, bank: u32, cue: u32, id: u32, at: u64) {
@@ -117,6 +119,7 @@ impl Ring {
             && id <= i32::MAX as u32
             && let Some(n) = RINGS.iter().position(|&x| x == cue)
         {
+            self.confirmed = false;
             self.handle = Some(id);
             self.packed = (at << 8) | (n + 1) as u64;
         }
@@ -128,6 +131,22 @@ impl Ring {
     }
     fn live(&self, registered: u64, now: u64) -> Option<u8> {
         live_tone(self.packed, registered, now)
+    }
+    // The title can start its ring several seconds before UiCallScreen.
+    // An early player state 15 confirms this particular sound. A preview
+    // without that evidence still needs a timely screen registration.
+    fn incoming(&mut self, screen_at: Option<u64>, now: u64, state: u32) -> Option<(u64, u8)> {
+        if state != 15 {
+            return None;
+        }
+        let anchor = if self.confirmed {
+            0
+        } else {
+            screen_at.unwrap_or(now)
+        };
+        let tone = self.live(anchor, now)?;
+        self.confirmed = true;
+        Some((self.packed, tone))
     }
 }
 fn active_ring() -> std::sync::MutexGuard<'static, Ring> {
@@ -573,11 +592,14 @@ fn live_tone(tone: u64, registered: u64, now: u64) -> Option<u8> {
         .then_some(tone as u8)
 }
 fn call(invoke: &Native<'_>) -> Option<Call> {
-    if !TRACE.load(Ordering::Relaxed) && active_ring().handle.is_none() {
+    let handle = active_ring().handle;
+    if !TRACE.load(Ordering::Relaxed) && handle.is_none() {
         return None;
     }
-    let (obj, sequence) = live_object(0xdd4396c6, 0x15d17818, &SCREEN)?;
-    if TRACE.load(Ordering::Relaxed) {
+    let screen = live_object(0xdd4396c6, 0x15d17818, &SCREEN).map(|(obj, _)| obj);
+    if let Some(obj) = screen
+        && TRACE.load(Ordering::Relaxed)
+    {
         // Diagnostics include only game asset keys, never a message or caller name.
         static LAST: Mutex<Option<(u32, u64)>> = Mutex::new(None);
         let key = (reference(u64_at(obj + 56)), u64_at(obj + 72));
@@ -590,21 +612,24 @@ fn call(invoke: &Native<'_>) -> Option<Call> {
             ));
         }
     }
-    if copy::<1>(obj + 88)?[0] != 0 {
+    handle?;
+    if let Some(obj) = screen
+        && copy::<1>(obj + 88)?[0] != 0
+    {
         return None;
     }
-    // Only a matching player ringtone marks an incoming call. Never ring on
-    // an outgoing call, a ringtone preview by itself or a nearby NPC's phone.
-    let tone = active_ring().live(SCREEN_AT.load(Ordering::Acquire), now_us())?;
     let ped = invoke(0x6471f11ff69d8a77, &[])?;
-    if invoke(0xa0567ffc02a30d36, &ped)?[0] as u32 != 15 {
-        return None;
-    }
-    let name = label(reference(u64_at(obj + 56))).unwrap_or_else(|| "iFruit".into());
+    let state = invoke(0xa0567ffc02a30d36, &ped)?[0] as u32;
+    let registered = screen.map(|_| SCREEN_AT.load(Ordering::Acquire));
+    let (object, tone) = active_ring().incoming(registered, now_us(), state)?;
+    // Keep the notification, Silence action and audio intact when the
+    // title replaces the placeholder with the real contact.
     Some(Call {
-        object: sequence,
-        icon: u64_at(obj + 72),
-        name,
+        object,
+        icon: screen.map_or(0, |obj| u64_at(obj + 72)),
+        name: screen
+            .and_then(|obj| label(reference(u64_at(obj + 56))))
+            .unwrap_or_else(|| "iFruit".into()),
         tone,
     })
 }
@@ -621,14 +646,14 @@ fn drive(invoke: &Native<'_>) -> Drive {
         let xy = |v: u64| (f32::from_bits(v as u32), f32::from_bits((v >> 32) as u32));
         let goal = xy(invoke(0x3c0878c4d64cf2f8, &[])?[0]);
         let here = xy(invoke(0x6c660bb25792a0f9, &[a, b, 1])?[0]);
-        let heading = f32::from_bits(invoke(0x91d0aaf83dcf226a, &[a, b])?[0] as u32);
-        directions(here, goal, heading)
+        let heading_radians = f32::from_bits(invoke(0x91d0aaf83dcf226a, &[a, b])?[0] as u32);
+        directions(here, goal, heading_radians)
     };
     Some(target())
 }
-pub(crate) fn sample(bridge: &Bridge, playing: bool, invoke: &Native<'_>) {
+pub(crate) fn sample(bridge: &Bridge, playing: bool, ring_transition: bool, invoke: &Native<'_>) {
     let now = Instant::now();
-    if bridge.status_tx.receiver_count() == 0 || !bridge.events.due(now) {
+    if bridge.status_tx.receiver_count() == 0 || !bridge.events.due(now, ring_transition) {
         return;
     }
     if playing {
@@ -880,6 +905,34 @@ mod tests {
         ring.stop(12);
         assert_eq!(ring.live(10, 300), Some(10));
         assert_eq!(ring.live(10, 61_000_000), None);
+    }
+
+    #[test]
+    fn story_ring_precedes_the_contact_and_keeps_one_call_id() {
+        // Jason waking up in Feng Shui: the phone rings, then the player
+        // enters state 15, then the contact registers more than 2s later.
+        let mut ring = Ring::default();
+        ring.created(4, RINGS[1], 1, 1_000_000);
+        assert_eq!(ring.incoming(None, 1_400_000, 5), None);
+        let early = ring.incoming(None, 1_893_000, 15).unwrap();
+        assert_eq!(early.1, 2);
+        let screen = Some(3_183_000);
+        assert_eq!(ring.incoming(screen, 3_343_000, 15), Some(early));
+        assert_eq!(ring.incoming(screen, 13_000_000, 15), Some(early));
+        assert_eq!(ring.incoming(screen, 13_100_000, 5), None);
+        ring.stop(1);
+        assert_eq!(ring.incoming(screen, 13_200_000, 15), None);
+    }
+
+    #[test]
+    fn unconfirmed_preview_cannot_inherit_a_previous_incoming_ring() {
+        let mut ring = Ring::default();
+        ring.created(4, RINGS[1], 1, 1_000_000);
+        assert!(ring.incoming(None, 1_600_000, 15).is_some());
+        ring.created(4, RINGS[2], 2, 1_900_000);
+        assert_eq!(ring.incoming(None, 2_100_000, 0), None);
+        assert_eq!(ring.incoming(Some(4_900_000), 5_000_000, 15), None);
+        assert_eq!(ring.incoming(None, 5_100_000, 15), None);
     }
 
     #[test]

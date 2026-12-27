@@ -38,6 +38,38 @@ mod tests {
     }
 
     #[test]
+    fn ring_edges_bypass_throttling_and_contact_does_not_restart_audio() {
+        let h = Handset::default();
+        let start = Instant::now();
+        h.update(start, None, vec![], None);
+        let ringing = start + Duration::from_millis(30);
+        assert!(!h.due(ringing, false));
+        assert!(h.due(ringing, true));
+        let mut call = Call {
+            object: 37,
+            tone: 2,
+            name: "iFruit".into(),
+            icon: 0,
+        };
+        h.update(ringing, Some(call.clone()), vec![], None);
+        assert!(h.permits("ring2", ringing));
+        let mut early = json!({});
+        h.write(&mut early);
+        call.icon = 0x123;
+        call.name = "Contact".into();
+        h.update(ringing + Duration::from_secs(2), Some(call), vec![], None);
+        let mut late = json!({});
+        h.write(&mut late);
+        assert!(early["game_call"]["id"].is_number());
+        assert_eq!(early["game_call"]["id"], late["game_call"]["id"]);
+        assert_eq!(late["game_call"]["name"], "Contact");
+        let ended = ringing + Duration::from_millis(2020);
+        assert!(h.due(ended, true));
+        h.update(ended, None, vec![], None);
+        assert!(!h.permits("ring2", ended));
+    }
+
+    #[test]
     fn stale_events_cannot_authorize_assets() {
         let h = Handset::default();
         let now = Instant::now();
@@ -63,7 +95,20 @@ mod tests {
     #[test]
     fn clockwise_driver_bearings() {
         assert_eq!(directions((0., 0.), (100., 0.), 0.), Some((100., 90.)));
-        assert_eq!(directions((1., 1.), (1., 11.), 90.), Some((10., 90.)));
+        // Game heading is counterclockwise from north, in radians.
+        // A northbound waypoint appears on the right when facing west.
+        for (heading, expected) in [
+            (std::f32::consts::FRAC_PI_2, 90.0),
+            (-std::f32::consts::FRAC_PI_2, -90.0),
+            (std::f32::consts::PI, 180.0),
+        ] {
+            let (distance, bearing) = directions((1., 1.), (1., 11.), heading).unwrap();
+            assert_eq!(distance, 10.);
+            assert!(
+                (bearing - expected).abs() < 0.001,
+                "{bearing} != {expected}"
+            );
+        }
         assert_eq!(directions((0., 0.), (f32::NAN, 1.), 0.), None);
     }
     #[test]
@@ -122,12 +167,14 @@ impl Handset {
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Relaxed)
     }
-    pub fn due(&self, now: Instant) -> bool {
-        self.data
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .last
-            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(450))
+    pub fn due(&self, now: Instant, ring_transition: bool) -> bool {
+        ring_transition
+            || self
+                .data
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .last
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(450))
     }
     pub fn update(
         &self,
@@ -214,13 +261,16 @@ impl Handset {
 pub(crate) fn directions(
     (x, y): (f32, f32),
     (tx, ty): (f32, f32),
-    heading: f32,
+    heading_radians: f32,
 ) -> Option<(f32, f32)> {
     let dx = tx - x;
     let dy = ty - y;
     let d = dx.hypot(dy);
     // atan2f on recent Linux links to GLIBC_2.43. Use the portable double ABI.
-    let a = f64::from(dx).atan2(f64::from(dy)).to_degrees() as f32 + heading;
+    // The title measures heading counterclockwise in radians. Android
+    // expects degrees clockwise relative to the direction of travel.
+    let relative = f64::from(dx).atan2(f64::from(dy)) + f64::from(heading_radians);
+    let a = relative.to_degrees() as f32;
     (d < 100000. && a.is_finite()).then_some((d, a))
 }
 
