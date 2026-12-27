@@ -462,7 +462,7 @@ impl Watches {
 struct RouteState {
     previous: mirror::Route,
     pending: Option<cues::Repaint>,
-    listening: Option<mirror::Route>,
+    listening: mirror::Listener,
 }
 
 struct Companion {
@@ -885,7 +885,7 @@ impl NativeMod for Companion {
             route: Mutex::new(RouteState {
                 previous: mirror::Route::Native,
                 pending: None,
-                listening: None,
+                listening: mirror::Listener::default(),
             }),
             camera_feed: Mutex::new(CameraFeed::new()),
             phone_view: phone_view::PhoneView::default(),
@@ -1481,10 +1481,10 @@ impl NativeMod for Companion {
         drop(watch);
         self.pump_camera(camera_mode, target_every_ms);
 
-        let focused = self.bridge.update_phone_focus(
-            ready,
-            self.host.input().window_focused() && !self.host.input_ext().focus_held(),
-        );
+        let window = self.host.input().window_focused();
+        let focused = self
+            .bridge
+            .update_phone_focus(ready, window && !self.host.input_ext().focus_held());
         let touch_active = visible && interactive_open && !camera_mode && !call_only;
         let previous_touch = self.bridge.set_interactive(touch_active);
         if !app
@@ -1504,16 +1504,26 @@ impl NativeMod for Companion {
             && layer == 0
             && base == mirror::Route::Protected
             && !self.bridge.vise_overlay.load(Ordering::Acquire);
-        let local_cue = self.capture.paint.local_cue(
+        let editor = matches!(route, mirror::Route::Editor { .. });
+        let navigation = self.capture.paint.navigation_cue(
             listening,
             route,
             repainting_app.then_some(observed),
-            watching && focused && !call_only && !self.bridge.stow_active.load(Ordering::Acquire),
+            watching
+                && ready
+                && window
+                && !call_only
+                && !self.bridge.stow_active.load(Ordering::Acquire),
+            !focused,
         );
         if let Some((cue, socket)) = feedback {
             self.bridge.phone_sound_to(cue, socket);
-        } else if let Some(cue) = local_cue {
-            self.bridge.phone_sound(cue);
+        } else if let Some(cue) = navigation {
+            if editor && cue == cues::Cue::Select {
+                self.bridge.editor_open_sound(window);
+            } else {
+                self.bridge.phone_sound(cue);
+            }
         }
         let mut call_cue = None;
         self.audio.drain(|cue| {
@@ -1613,7 +1623,12 @@ impl NativeMod for Companion {
                 if managed != 0 {
                     if down
                         && let mirror::Route::Managed { screen, .. } = route
-                        && self.capture.paint.press(screen, managed, key)
+                        && self.capture.paint.press_needs_click(
+                            screen,
+                            managed,
+                            route.ticket(),
+                            key,
+                        )
                     {
                         self.bridge.phone_key_sound(key);
                     }

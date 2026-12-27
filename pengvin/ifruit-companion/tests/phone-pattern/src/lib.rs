@@ -70,7 +70,9 @@ impl App for Pattern {
     fn press(&self, press: u32, again: bool) -> bool {
         self.host
             .log(LogLevel::Info, &format!("press={press} repeat={again}"));
-        if press == PRESS_BACK {
+        if press == PRESS_BACK
+            || (cfg!(feature = "decline-up") && press == pengvin_mod::phone::PRESS_UP)
+        {
             return false;
         }
         self.step.fetch_add(1, Relaxed);

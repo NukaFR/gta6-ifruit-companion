@@ -313,16 +313,23 @@ pub(super) struct Paint {
     stamp: AtomicU64,
 }
 
+#[derive(Default)]
+pub(super) struct Listener {
+    active: Option<Route>,
+    field: Option<Route>,
+}
+
 impl Paint {
     // The previous picture may have been replaced by the press itself.
     // Only accept a cue within one registered app, or Back on its exit.
     // Older helpers reject this reserved query without invoking the app.
-    pub fn local_cue(
+    pub fn navigation_cue(
         &self,
-        listening: &mut Option<Route>,
+        listening: &mut Listener,
         route: Route,
         repainting: Option<Route>,
         live: bool,
+        exclusive: bool,
     ) -> Option<crate::cues::Cue> {
         use crate::cues::Cue;
         const NAVIGATION: u64 = 0x4946_4e41_5600_0001;
@@ -343,10 +350,22 @@ impl Paint {
             _ => None,
         };
         if !live {
-            *listening = None;
+            *listening = Listener::default();
             return None;
         }
-        let last = listening.and_then(identity);
+        // Enter can transfer focus to the app while the key is still
+        // down. The renderer exposes the field only after release. Keep
+        // the old identity solely for that handoff. The host times it out.
+        let field = listening.field.take();
+        if exclusive && !matches!(route, Route::Editor { .. }) {
+            listening.field = listening
+                .active
+                .take()
+                .or(field)
+                .filter(|old| *old == route && matches!(route, Route::Managed { .. }));
+            return None;
+        }
+        let last = listening.active.and_then(identity);
         // A tagged layout can retire just before its replacement is painted.
         // Leave the cue with the host (350 ms expiry) during that gap. A
         // different owner, orientation, screen or overlay disarms it.
@@ -358,7 +377,21 @@ impl Paint {
             return None;
         }
         let current = identity(route);
-        *listening = current.map(|_| route);
+        listening.active = current.map(|_| route);
+        // Opening a verified field transfers keyboard focus. Accept only
+        // the Select that opened this same app's editor, then stop listening.
+        if let Route::Editor {
+            app,
+            screen,
+            landscape,
+            ..
+        } = route
+        {
+            return (last.or_else(|| field.and_then(identity))
+                == Some((app, screen, landscape, 0))
+                && self.extra.get()?(screen, app, 0, NAVIGATION, u8::MAX) == 2)
+                .then_some(Cue::Select);
+        }
         let leaving = route == Route::Native;
         let (app, screen, landscape, stamp) = if leaving { last? } else { current? };
         let code = self.extra.get()?(screen, app, stamp, NAVIGATION, u8::MAX);
@@ -504,18 +537,28 @@ impl Paint {
                 .get()
                 .is_some_and(|f| f(screen, app, stamp, action))
     }
-    pub fn press(&self, expected: u64, app: u32, key: u8) -> bool {
+    // True only when an older renderer queued the key and cannot send
+    // feedback. A new helper reports the result via navigation_cue.
+    pub fn press_needs_click(&self, expected: u64, app: u32, ticket: u64, key: u8) -> bool {
         let Some(action) = action(key) else {
             return false;
         };
         let screen = self.screen();
         // The renderer checks both identifiers again under the phone's own
         // lock and queues one press directly for that app. Never fall through.
-        self.stamp.load(Ordering::Acquire) == 0
-            && screen == expected
-            && screen != 0
-            && app != 0
-            && self.press.get().is_some_and(|f| f(screen, app, action))
+        if self.stamp.load(Ordering::Acquire) != 0 || screen != expected || screen == 0 || app == 0
+        {
+            return false;
+        }
+        const PRESS: u64 = 0x4946_5052_4553_5300;
+        // Only an unsupported opcode returns zero. Never retry a rejected
+        // press against a different layout through the legacy callback.
+        if let Some(extra) = self.extra.get()
+            && extra(screen, app, PRESS | u64::from(action), ticket, 254) != 0
+        {
+            return false;
+        }
+        self.press.get().is_some_and(|f| f(screen, app, action))
     }
 }
 
@@ -741,7 +784,7 @@ mod tests {
         assert_eq!(paint.layer(12, &mut bytes), 12);
         assert_eq!(bytes[0], 9);
         assert_eq!(paint.screen(), 0);
-        assert!(!paint.press(71, 1, 0x0d));
+        assert!(!paint.press_needs_click(71, 1, 0, 0x0d));
         paint.clear();
         assert_eq!(paint.layer(12, &mut bytes), u64::MAX);
     }
@@ -851,8 +894,9 @@ mod tests {
             landscape: false,
             ticket: 0,
         };
-        let mut listening = None;
-        let mut hear = |route, gap, live| paint.local_cue(&mut listening, route, gap, live);
+        let mut listening = Listener::default();
+        let mut hear =
+            |route, gap, live| paint.navigation_cue(&mut listening, route, gap, live, false);
         assert_eq!(hear(app, None, true), None);
         paint.extra.set(read).unwrap();
         assert_eq!(hear(page(3, 3), None, true), None);
@@ -884,20 +928,127 @@ mod tests {
     }
 
     #[test]
+    fn press_feedback_never_retries_or_crosses_an_editor_handoff() {
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        extern "C" fn extra(screen: u64, app: u32, stamp: u64, ticket: u64, action: u8) -> u64 {
+            match (screen, app, stamp, ticket, action) {
+                (7, 3, 0x4946_5052_4553_5310, 15, 254) => {
+                    CALLS.fetch_add(1, Ordering::Relaxed);
+                    1
+                }
+                (7, 3, 0, 0x4946_4e41_5600_0001, 255) => 2,
+                _ => 0,
+            }
+        }
+        let paint = Paint::default();
+        paint.screen.store(7, Ordering::Release);
+        paint.extra.set(extra).unwrap();
+        extern "C" fn legacy(_: u64, _: u32, _: u8) -> bool {
+            CALLS.fetch_add(10, Ordering::Relaxed);
+            true
+        }
+        paint.press.set(legacy).unwrap();
+        assert!(!paint.press_needs_click(6, 3, 15, 0x0d));
+        assert!(!paint.press_needs_click(7, 3, 15, 0x0d));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+        assert!(paint.press_needs_click(7, 4, 0, 0x0d));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 11);
+        let page = |app| Route::Managed {
+            app,
+            screen: 7,
+            landscape: false,
+            ticket: 15,
+        };
+        let editor = Route::Editor {
+            app: 3,
+            screen: 7,
+            landscape: false,
+            ticket: 99,
+            clear: true,
+        };
+        let mut listening = Listener {
+            active: Some(page(4)),
+            field: None,
+        };
+        assert_eq!(
+            paint.navigation_cue(&mut listening, editor, None, true, true),
+            None
+        );
+        listening.active = Some(page(3));
+        assert_eq!(
+            paint.navigation_cue(&mut listening, editor, None, false, true),
+            None
+        );
+        assert_eq!(
+            paint.navigation_cue(&mut listening, editor, None, true, true),
+            None
+        );
+        listening.active = Some(page(3));
+        assert_eq!(
+            paint.navigation_cue(&mut listening, editor, None, true, true),
+            Some(crate::cues::Cue::Select)
+        );
+        assert_eq!(
+            paint.navigation_cue(&mut listening, editor, None, true, true),
+            None
+        );
+    }
+
+    #[test]
+    fn held_enter_waits_only_for_the_same_apps_verified_field() {
+        extern "C" fn read(_: u64, _: u32, _: u64, _: u64, _: u8) -> u64 {
+            2
+        }
+        let paint = Paint::default();
+        paint.extra.set(read).unwrap();
+        let page = Route::Managed {
+            app: 3,
+            screen: 7,
+            landscape: false,
+            ticket: 15,
+        };
+        let editor = Route::Editor {
+            app: 3,
+            screen: 7,
+            landscape: false,
+            ticket: 99,
+            clear: true,
+        };
+        let mut listening = Listener::default();
+        let mut hear =
+            |route, exclusive| paint.navigation_cue(&mut listening, route, None, true, exclusive);
+        assert_eq!(hear(page, false), None);
+        assert_eq!(hear(page, true), None);
+        assert_eq!(hear(page, true), None);
+        assert_eq!(hear(editor, true), Some(crate::cues::Cue::Select));
+        assert_eq!(hear(editor, true), None);
+        assert_eq!(hear(page, false), None);
+        assert_eq!(hear(page, true), None);
+        assert_eq!(
+            hear(page, false),
+            None,
+            "no delayed click on ordinary focus return"
+        );
+        assert_eq!(hear(page, true), None);
+        assert_eq!(hear(Route::Overlay, true), None);
+        assert_eq!(hear(editor, true), None);
+    }
+
+    #[test]
     fn only_navigation_is_scoped_to_an_app() {
         let paint = Paint::default();
         extern "C" fn press(screen: u64, app: u32, action: u8) -> bool {
             (screen, app, action) == (77, 12, phone::PRESS_BACK as u8)
         }
         paint.press.set(press).unwrap();
-        assert!(!paint.press(77, 12, 0x1b));
+        assert!(!paint.press_needs_click(77, 12, 0, 0x1b));
         paint.screen.store(77, Ordering::Release);
-        assert!(paint.press(77, 12, 0x1b));
-        assert!(!paint.press(76, 12, 0x1b));
-        assert!(!paint.press(77, 13, 0x1b));
+        assert!(paint.press_needs_click(77, 12, 0, 0x1b));
+        assert!(!paint.press_needs_click(76, 12, 0, 0x1b));
+        assert!(!paint.press_needs_click(77, 13, 0, 0x1b));
         assert_eq!((0..=u8::MAX).filter(|k| action(*k).is_some()).count(), 6);
         paint.clear();
-        assert!(!paint.press(77, 12, 0x1b));
+        assert!(!paint.press_needs_click(77, 12, 0, 0x1b));
     }
 
     #[test]
@@ -1078,7 +1229,7 @@ mod tests {
         );
         assert!(paint.send(22, 3, 5, 6));
         assert!(!paint.send(22, 3, 5, 7));
-        assert!(!paint.press(22, 3, 0x0d));
+        assert!(!paint.press_needs_click(22, 3, 0, 0x0d));
         frame(7);
         assert!(!paint.send(22, 3, 5, 6));
         assert_eq!(paint.direct(base), Route::Protected);

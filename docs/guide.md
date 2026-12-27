@@ -235,7 +235,7 @@ In **Apps**, ViceGarage, The Contractor, TRAP, Boat Hoes, Trailer Hoes, Palmshif
 
 Keyboard and controller navigation also plays on Android in those menus. In VI-Stance, release a preset to apply it or hold to save. Listen for the click when the command is accepted. The separate F6 panel stays silent. In FruitBridge, the sounds follow the launcher and microphone picker. They stop while you use the Android device inside FruitBridge.
 
-With the latest PengVIn renderer helper and companion mod, other registered phone apps can play navigation sounds too. Keep the game in focus and the app visible on Android. Try the arrow keys or D-pad, Select and Back. An app that reports its layout can stay quiet at the end of a list. In older apps, you may hear a tick whenever the app accepts a direction.
+With the latest PengVIn renderer helper and companion mod, other registered phone apps can play navigation sounds too. Keep the game in focus and the app visible on Android. Try the arrow keys or D-pad, Select and Back. In directional apps like **PengTube**, Android also waits for the app to handle a swipe or tap before playing the sound. You can still feel the gesture immediately if vibration is enabled. An app that reports its layout can stay quiet at the end of a list. In older apps, you may hear a tick whenever the app accepts a direction.
 
 PengVIn recognises selected game phone sounds and standard VISE PhoneComms alerts on supported versions. A game ringtone with a matching phone state can also show **iFruit · Ringing…** on standby for up to ten seconds. Check the game for caller details. Dismissing the preview leaves the call alone.
 

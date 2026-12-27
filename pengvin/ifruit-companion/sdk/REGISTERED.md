@@ -6,9 +6,11 @@ Direct taps use the companion’s optional PengVIn renderer helper. On a stock h
 
 The [v5 helper](../README.md#registered-app-controls) can also call the ordinary `PhoneApp` handlers for `PRESS_FIRST`, `PRESS_SECOND`, wheel notches and rotation. These work with or without the tap extension. Keep the same checks you use for physical input. Declare `PhoneApp::ROTATES` only when your app can repaint in both orientations. A rotation requested through the companion applies to the open app and preserves the player's home orientation.
 
-## Keyboard and controller sounds
+## Navigation sounds
 
-The updated renderer helper reports navigation to Android through the existing `PhoneApp` press callback result. No tap extension is required. Return `true` when you handle a direction or Select. PengVIn also reports Back when an unhandled Back closes your app.
+The updated renderer helper reports navigation to Android through the existing `PhoneApp` press callback result. This covers physical input and Android swipes and taps in directional mode. No tap extension is required. Return `true` when you handle a direction or Select. PengVIn also reports Back when an unhandled Back closes your app.
+
+With the matching helper and companion mod, queuing a directional press is silent. The renderer checks the app, screen and registration again before dispatch. A declined direction or Select stays quiet. A Select that opens the same app’s verified text field can click once as the keyboard takes focus. See the [Pattern test](../tests/phone-pattern/README.md#check-directional-feedback) for a reproducible example.
 
 For apps using `Registration`, advance the layout revision when the highlight changes and keep it stable for cosmetic animation. A handled direction needs a new layout before Android plays a tick. Without layout revisions the press result is the only signal. Consuming a direction at a list boundary can therefore produce a tick even when the highlight stays put.
 

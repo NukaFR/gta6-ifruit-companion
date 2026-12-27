@@ -31,3 +31,11 @@ python3 verify.py opened.jpg
 python3 verify.py down.jpg --step 1
 python3 verify.py raw-rotated.jpg --step 1 --orientation turned
 ```
+
+## Check directional feedback
+
+Build with `cargo build --release --offline --locked --features decline-up` and copy the library as above. This variant logs Up but returns false without repainting. Use the updated renderer helper and companion mod, with phone sounds enabled.
+
+1. Send one Up gesture on Android. Check for `press=1`, no new paint and no navigation sound. If you use inverted scrolling, reverse the swipe.
+2. Send Down. Expect `press=2`, one new paint and one tick. Tap the screen for Select and check for one click.
+3. Use Android Back. Pattern declines it, so PengVIn closes the app. Check for one Back sound and the home grid.

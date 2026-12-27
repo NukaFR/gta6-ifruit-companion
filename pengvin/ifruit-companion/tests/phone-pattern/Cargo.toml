@@ -10,5 +10,8 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+decline-up = []
+
 [dependencies]
 pengvin-mod = { path = "../../third_party/pengvin-mod" }

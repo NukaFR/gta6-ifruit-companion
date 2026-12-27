@@ -519,8 +519,24 @@ impl Bridge {
     }
 
     fn live_audio(&self) -> bool {
-        self.window_focused.load(Ordering::Relaxed)
-            && self.visible.load(Ordering::Acquire)
+        self.window_focused.load(Ordering::Relaxed) && self.live_viewer()
+    }
+
+    // The verified app has just taken exclusive keyboard focus. Allow
+    // that one Select without restoring any ordinary phone input.
+    #[cfg(unix)]
+    pub(crate) fn editor_open_sound(&self, window: bool) {
+        if window
+            && self.ready.load(Ordering::Acquire)
+            && self.live_viewer()
+            && !self.stopping.load(Ordering::Relaxed)
+        {
+            self.sounds.emit(Cue::Select, Instant::now());
+        }
+    }
+
+    fn live_viewer(&self) -> bool {
+        self.visible.load(Ordering::Acquire)
             && self.has_viewer()
             && !self.camera_active.load(Ordering::Relaxed)
             && !self.stow_active.load(Ordering::Relaxed)
@@ -587,6 +603,27 @@ mod tests {
     use super::*;
     use crate::server::{Bridge, Config};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn opening_a_field_clicks_once_without_restoring_input_focus() {
+        let bridge = Bridge::new(Config::test_config());
+        let mut client = bridge.sounds.subscribe();
+        bridge.visible.store(true, Ordering::Release);
+        bridge.ready.store(true, Ordering::Release);
+        bridge.update_phone_focus(true, false);
+        bridge.editor_open_sound(true);
+        let _viewer = bridge.latest.subscribe();
+        bridge.editor_open_sound(false);
+        bridge.stow_active.store(true, Ordering::Release);
+        bridge.editor_open_sound(true);
+        bridge.stow_active.store(false, Ordering::Release);
+        assert!(client.try_recv().is_err());
+        bridge.editor_open_sound(true);
+        assert_eq!(client.try_recv().unwrap().cue, Cue::Select);
+        assert!(!bridge.window_focused.load(Ordering::Acquire));
+        bridge.phone_sound(Cue::Back);
+        assert!(client.try_recv().is_err());
+    }
 
     #[test]
     fn pre_wake_message_never_grants_input_or_replays_other_sounds() {
