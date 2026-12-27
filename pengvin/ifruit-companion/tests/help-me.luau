@@ -31,31 +31,48 @@ for i, name in {"ring", "pickup", "hangup"} do
     for key in sent[i][2] do assert(key == "cue") end
 end
 
--- Voice lines and unrecognized names keep playing only in game.
-for _, name in {"answer", "bye", "busy", "police", "ems", "fire", "tow", "ringback", "other"} do
+-- A successful voice line carries a fixed identifier and the local gain.
+for _, name in {"answer", "bye", "busy", "police", "ems", "fire", "tow"} do
+    result += 1
+    local count = #sent
+    play(name)
+    assert(last_sound == result and #started == result)
+    local event = sent[#sent]
+    assert(event[1] == "ifruit:help_v1" and event[2].line == name)
+    assert(event[2].id == result and event[2].volume == 30)
+    if count > 3 then
+        local cancel = sent[#sent - 1][2]
+        assert(#sent == count + 2 and cancel.line == "stop" and cancel.id == result - 1)
+    end
+end
+result += 1
+play("other")
+assert(sent[#sent][2].line == "stop" and sent[#sent][2].id == result - 1)
+local count = #sent
+for _, name in {"ringback", "answer.opus", "../police", "stop"} do
     result += 1
     play(name)
-    assert(last_sound == result and #started == result and #sent == 3)
+    assert(last_sound == result and #started == result and #sent == count)
 end
 OPT.volume = 0
 play("pickup")
-assert(last_sound == nil and #started == result and #stopped == result and #sent == 3)
+assert(last_sound == nil and #started == result and #stopped == result and #sent == count)
 OPT.volume = 0.5
 result = nil
 play("ring")
-assert(last_sound == nil and #sent == 3)
+assert(last_sound == nil and #sent == count)
 for _, invalid in {"error", false, "1", 0, -1, 1.5, 2^32} do
     result = invalid
     play("hangup")
-    assert(#sent == 3 and #fallback == 0)
+    assert(#sent == count and #fallback == 0)
 end
 
 audio.play_at = nil
 play("ring")
-assert(#fallback == 1 and fallback[1] == "helpme/ring.opus" and #sent == 3)
+assert(#fallback == 1 and fallback[1] == "helpme/ring.opus" and #sent == count)
 vise.audio = nil
 play("pickup")
-assert(#sent == 3 and #fallback == 1)
+assert(#sent == count and #fallback == 1)
 
 -- An unavailable or failing bus must leave the mod's own playback intact.
 vise.audio, audio.play_at = audio, play_at
@@ -64,5 +81,5 @@ play("pickup")
 assert(last_sound == 41)
 vise.events, result = {emit = function() error("bus offline") end}, 42
 play("hangup")
-assert(last_sound == 42 and stopped[#stopped] == 41 and #sent == 3)
-print("Help Me call cues, voice isolation, mute, failures and fallback passed")
+assert(last_sound == 42 and stopped[#stopped] == 41 and #sent == count)
+print("Help Me call cues, operator prompts, mute, failures and fallback passed")

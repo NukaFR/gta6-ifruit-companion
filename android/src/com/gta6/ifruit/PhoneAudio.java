@@ -47,6 +47,13 @@ final class PhoneAudio {
                 clips.put("ringback", pool.load(context, R.raw.phone_ringback, 1));
                 clips.put("pickup", pool.load(context, R.raw.phone_pickup, 1));
                 clips.put("hangup", clips.get("end"));
+                clips.put("help_answer", pool.load(context, R.raw.help_answer, 1));
+                clips.put("help_police", pool.load(context, R.raw.help_police, 1));
+                clips.put("help_fire", pool.load(context, R.raw.help_fire, 1));
+                clips.put("help_ems", pool.load(context, R.raw.help_ems, 1));
+                clips.put("help_busy", pool.load(context, R.raw.help_busy, 1));
+                clips.put("help_tow", pool.load(context, R.raw.help_tow, 1));
+                clips.put("help_bye", pool.load(context, R.raw.help_bye, 1));
             } catch (RuntimeException unavailable) {
                 // Keep the phone usable on devices without a working audio service.
                 release();
@@ -94,8 +101,8 @@ final class PhoneAudio {
                 Log.d(TAG, "confirmed touch " + event.cue);
             if (pool == null) return;
             try {
-                if (event.stopsRing()) {
-                    stopStream(PhoneSound.Channel.INCOMING.ordinal());
+                if (event.cue == null) {
+                    stopStream(event.channel.ordinal());
                     return;
                 }
                 if (audio.getRingerMode() != AudioManager.RINGER_MODE_NORMAL
@@ -109,7 +116,7 @@ final class PhoneAudio {
                 int channel = event.channel.ordinal();
                 stopStream(channel);
                 int priority = event.channel.alert() ? 2 : 1;
-                int playing = pool.play(clip, 1f, 1f, priority, 0, 1f);
+                int playing = pool.play(clip, event.gain, event.gain, priority, 0, 1f);
                 streams[channel] = playing;
                 if (playing != 0 && Log.isLoggable(TAG, Log.DEBUG))
                     Log.d(TAG, "played " + event.cue);

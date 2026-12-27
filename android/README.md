@@ -40,6 +40,10 @@ Compatible hosts send live navigation, message and call events. Android plays [s
 
 With iFruit open, supported mods can play short outgoing ringback, pickup and hangup sounds. Android gives these effects a separate playback stream so that a tap or a message can sound at the same time. Outgoing effects stop when you put iFruit away.
 
+With compatible PengVIn and Android builds, the in-game **Help Me** 911 and tow-truck prompts play on this same outgoing stream. The mod’s voice slider sets the level relative to Android media volume. A later line replaces the previous one. Muting the mod or putting iFruit away stops the voice. This does not capture live conversations or desktop audio.
+
+The seven `res/raw/help_*.ogg` recordings are unmodified Ogg Opus files from [keiranross’s Help Me v1.1.0](https://github.com/keiranross/HelpMe), distributed under [GPL-3.0](../LICENSE). The mod credits Piper’s Kristin voice. The original files in `scripts/helpme` are `answer.opus`, `busy.opus`, `bye.opus`, `ems.opus`, `fire.opus`, `police.opus` and `tow.opus`.
+
 To mute just the companion, turn off **Phone sounds** in Setup and tap **Save and connect**. Haptic feedback has its own setting. Game audio on the PC stays unchanged.
 
 ## Pairing and controls

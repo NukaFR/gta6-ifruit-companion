@@ -344,6 +344,9 @@ final class WsClient implements Runnable {
                 PhoneSound sound = PhoneSound.from(obj.opt("id"), obj.opt("cue"), startedMs,
                         obj.opt("confirmed_touch"));
                 if (sound != null) listener.onSound(this, sound);
+            } else if ("phone_voice".equals(obj.opt("t"))) {
+                PhoneSound voice = PhoneSound.voice(obj.opt("id"), obj.opt("line"), obj.opt("volume"), startedMs);
+                if (voice != null) listener.onSound(this, voice);
             } else if ("phone_ring_stop".equals(obj.opt("t"))) {
                 PhoneSound stop = PhoneSound.stopRing(obj.opt("id"), startedMs);
                 if (stop != null) listener.onSound(this, stop);

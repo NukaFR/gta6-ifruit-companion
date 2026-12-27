@@ -261,7 +261,9 @@ if vise.events and vise.events.emit then
 end
 ```
 
-Help Me 1.1.0-pengvin.1 does this automatically for its ring, pickup and hangup effects when `play_at` returns a valid handle. Its in-game 911 app goes straight to pickup. Back may play a spoken goodbye, which stays in the game. A handle confirms that VISE accepted the request. The mod still owns playback and cancellation.
+Help Me 1.1.0-pengvin.1 does this automatically for its ring, pickup and hangup effects when `play_at` returns a valid handle. Its in-game 911 app goes straight to pickup. A handle confirms that VISE accepted the request. The mod still owns desktop playback and cancellation.
+
+The Help Me adapter also signals the seven built-in [operator lines](../../android/README.md#phone-sounds) over a separate VISE event, `ifruit:help_v1`. Each line needs a positive 32-bit playback handle and volume from 1 to 100. A stop for the same handle cancels only the matching Android line. The host replaces the handle with a transient event ID. Strings naming files, arbitrary audio and microphone input are never accepted. Older clients ignore the new event.
 
 Help Me uses a row on the game’s Settings page for Ambulance. The game can assign the row just once while iFruit is open. The adapter keeps one passive label watch until iFruit closes, so reopening 911 can find that same row. It restores the original label and row visibility on exit. If the watch or label is unavailable, Help Me skips the row and ignores its service action.
 

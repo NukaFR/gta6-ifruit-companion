@@ -6,6 +6,21 @@ use std::sync::{Mutex, atomic::Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
+/// Built-in Help Me dialogue only. The mod never chooses a file or URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) enum OperatorLine {
+    Answer,
+    Police,
+    Ems,
+    Fire,
+    Tow,
+    Busy,
+    Bye,
+    Stop,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(windows, allow(dead_code))]
@@ -19,6 +34,8 @@ pub(crate) enum Cue {
     Ringback,
     Pickup,
     Hangup,
+    #[serde(skip)]
+    Operator(OperatorLine, u8),
 }
 
 impl Cue {
@@ -66,6 +83,13 @@ impl Sound {
         if now.saturating_duration_since(self.at) > Duration::from_millis(ttl) {
             return None;
         }
+        if let Cue::Operator(line, volume) = self.cue {
+            let mut msg = serde_json::json!({"t":"phone_voice","id":self.id,"line":line});
+            if line != OperatorLine::Stop {
+                msg["volume"] = volume.into();
+            }
+            return Some(msg.to_string());
+        }
         let mut msg = if self.stop_ring {
             serde_json::json!({"t":"phone_ring_stop","id":self.id})
         } else {
@@ -91,6 +115,8 @@ struct Recent {
     ringback: Option<(Cue, Instant)>,
     pickup: Option<(Cue, Instant)>,
     hangup: Option<(Cue, Instant)>,
+    #[cfg(unix)]
+    speaking: Option<(u32, u32)>,
 }
 
 // A tagged repaint can retire the old layout just before its new pixels
@@ -213,6 +239,7 @@ impl Sounds {
             Cue::Ringback => (&mut state.ringback, 280),
             Cue::Pickup => (&mut state.pickup, 280),
             Cue::Hangup => (&mut state.hangup, 280),
+            Cue::Operator(..) => return, // Only help_voice can associate a VISE handle.
         };
         if last.is_some_and(|(prior, at)| {
             prior == cue && now.saturating_duration_since(at) < Duration::from_millis(cooldown)
@@ -263,6 +290,63 @@ impl Sounds {
 }
 
 impl Bridge {
+    #[cfg(unix)]
+    pub(crate) fn help_voice(&self, body: &str) {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Event {
+            line: OperatorLine,
+            id: std::num::NonZeroU32,
+            #[serde(default)]
+            volume: u8,
+        }
+        if !body.trim_start().starts_with('{')
+            || body.len() > 96
+            || self.stopping.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let Ok(Event { line, id, volume }) = serde_json::from_str(body) else {
+            return;
+        };
+        let handle = id.get();
+        let stopping = line == OperatorLine::Stop;
+        if !stopping
+            && (!(1..=100).contains(&volume)
+                || self.sounds.events.receiver_count() == 0
+                || !self.live_audio())
+        {
+            return;
+        }
+        let Ok(mut state) = self.sounds.recent.try_lock() else {
+            return;
+        };
+        let id = if stopping {
+            let Some((owner, event)) = state.speaking else {
+                return;
+            };
+            if owner != handle {
+                return;
+            }
+            state.speaking = None;
+            event
+        } else {
+            if state.speaking.is_some_and(|(owner, _)| owner == handle) {
+                return;
+            }
+            state.seq = state.seq % i32::MAX as u32 + 1;
+            state.speaking = Some((handle, state.seq));
+            state.seq
+        };
+        let _ = self.sounds.events.send(Sound {
+            id,
+            cue: Cue::Operator(line, volume),
+            at: Instant::now(),
+            stop_ring: false,
+            touch_socket: None,
+        });
+    }
+
     #[cfg(unix)]
     pub(crate) fn mod_ring(&self, body: &str) {
         #[derive(serde::Deserialize)]
@@ -423,15 +507,21 @@ impl Bridge {
         self.phone_sound_to(cue, None);
     }
 
+    fn live_audio(&self) -> bool {
+        self.window_focused.load(Ordering::Relaxed)
+            && self.visible.load(Ordering::Acquire)
+            && self.has_viewer()
+            && !self.camera_active.load(Ordering::Relaxed)
+            && !self.stow_active.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn phone_sound_to(&self, cue: Cue, touch_socket: Option<u64>) {
-        if self.window_focused.load(Ordering::Relaxed)
-            && !self.stopping.load(Ordering::Relaxed)
-            && (!cue.live_only()
-                || (self.visible.load(Ordering::Acquire)
-                    && self.has_viewer()
-                    && !self.camera_active.load(Ordering::Relaxed)
-                    && !self.stow_active.load(Ordering::Relaxed)))
-        {
+        let audible = if cue.live_only() {
+            self.live_audio()
+        } else {
+            self.window_focused.load(Ordering::Relaxed)
+        };
+        if audible && !self.stopping.load(Ordering::Relaxed) {
             self.sounds.play(cue, Instant::now(), None, touch_socket);
         }
     }
@@ -685,6 +775,68 @@ mod tests {
         assert!(focus.changed(Some(200)));
         assert!(!focus.changed(None));
         assert!(!focus.changed(Some(121)));
+    }
+
+    #[test]
+    fn operator_lines_need_a_live_phone_and_cancel_only_the_current_handle() {
+        let bridge = Bridge::new(Config::test_config());
+        let mut events = bridge.sounds.subscribe();
+        let speak = |line: &str, id: u32| {
+            bridge.help_voice(&format!(r#"{{"line":"{line}","id":{id},"volume":30}}"#))
+        };
+        let read = || Instant::now();
+        let parse = |sound: Sound| {
+            serde_json::from_str::<serde_json::Value>(&sound.message(read()).unwrap()).unwrap()
+        };
+        bridge.update_phone_focus(true, true);
+        speak("answer", 1);
+        let _viewer = bridge.latest.subscribe();
+        speak("answer", 2);
+        bridge.visible.store(true, Ordering::Release);
+        bridge.update_phone_focus(false, false);
+        speak("answer", 3);
+        bridge.update_phone_focus(true, true);
+        for body in [
+            r#"{"line":"police","id":0,"volume":30}"#,
+            r#"{"line":"../bye","id":1,"volume":30}"#,
+            r#"{"line":"answer","id":1,"volume":0}"#,
+            r#"{"line":"answer","id":1,"volume":101}"#,
+            r#"{"line":"answer","id":1,"volume":1,"file":"abc"}"#,
+            r#"["answer",1,30]"#,
+        ] {
+            bridge.help_voice(body);
+        }
+        assert!(events.try_recv().is_err());
+        let mut last = 0;
+        for (i, line) in ["answer", "ems", "fire", "police", "tow", "busy", "bye"]
+            .iter()
+            .enumerate()
+        {
+            let id = i as u32 + 10;
+            speak(line, id);
+            let sound = events.try_recv().unwrap();
+            assert!(
+                sound
+                    .message(Instant::now() + Duration::from_millis(200))
+                    .is_none()
+            );
+            let msg = parse(sound);
+            assert_eq!(msg["t"], "phone_voice");
+            assert_eq!(msg["line"], *line);
+            assert_eq!(msg["volume"], 30);
+            assert!(msg["id"].as_u64().unwrap() != last);
+            last = msg["id"].as_u64().unwrap();
+            speak(line, id);
+            bridge.help_voice(&format!(r#"{{"line":"stop","id":{}}}"#, id - 1));
+            assert!(events.try_recv().is_err());
+        }
+        bridge.help_voice(r#"{"line":"stop","id":16}"#);
+        assert_eq!(
+            parse(events.try_recv().unwrap()),
+            serde_json::json!({"t":"phone_voice","line":"stop","id":last})
+        );
+        bridge.help_voice(r#"{"line":"stop","id":16}"#);
+        assert!(events.try_recv().is_err());
     }
 
     #[test]

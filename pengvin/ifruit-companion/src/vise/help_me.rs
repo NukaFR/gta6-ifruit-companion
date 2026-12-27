@@ -4,17 +4,45 @@ use super::edit;
 
 pub(super) fn adapt(_: &str, source: &str) -> Option<String> {
     let mut s = source.to_owned();
-    // Only play_at supplies a positive u32 handle. Leave operator speech
-    // and the untracked play() fallback entirely local to Help Me.
+    // Mirror only known prompts with a real playback handle. Keep all
+    // local audio calls, including the untracked fallback, with Help Me.
+    edit(
+        &mut s,
+        "local function play(name: string)",
+        r#"local operator_lines = { answer=true, police=true, ems=true, fire=true, tow=true, busy=true, bye=true }
+local operator_handle: number? = nil
+local function stop_operator()
+    if operator_handle ~= nil and type(vise.events) == "table" then
+        pcall(vise.events.emit, "ifruit:help_v1", {line="stop", id=operator_handle})
+    end
+    operator_handle = nil
+end
+local function play(name: string)"#,
+    )?;
+    let stop = "pcall(vise.audio.stop, last_sound)";
+    if s.matches(stop).count() != 3 {
+        return None;
+    }
+    // Replacing a line, muting the mod and unloading all cancel playback.
+    s = s.replace(
+        stop,
+        "pcall(vise.audio.stop, last_sound)\n\t\tstop_operator()",
+    );
     edit(
         &mut s,
         "last_sound = id",
         r#"last_sound = id
-			if (name == "pickup" or name == "hangup" or name == "ring")
-				and id > 0 and id <= 0xffffffff and id % 1 == 0 and type(vise.events) == "table" then
-				local cue = if name == "ring" then "ringback" else name
-				pcall(vise.events.emit, "ifruit:sound_v1", { cue = cue })
-			end"#,
+            if id > 0 and id <= 0xffffffff and id % 1 == 0 and type(vise.events) == "table" then
+                if name == "pickup" or name == "hangup" or name == "ring" then
+                    local cue = if name == "ring" then "ringback" else name
+                    pcall(vise.events.emit, "ifruit:sound_v1", {cue=cue})
+                elseif operator_lines[name] then
+                    operator_handle = id
+                    pcall(vise.events.emit, "ifruit:help_v1", {
+                        line=name, id=id, volume=math.clamp(math.round(vol * 100), 1, 100)
+                    })
+                end
+            end"#,
     )?;
     back(&mut s)?;
     ambulance(&mut s)?;

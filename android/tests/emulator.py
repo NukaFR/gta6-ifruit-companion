@@ -948,6 +948,21 @@ class SoundProbe:
         assert actual == self.expected, (actual, self.expected)
 
 
+def test_operator_lines(f, sounds):
+    """Exercise every packaged Help Me! clip, including uncommon dispatch replies."""
+    for number, line, volume in ((0, 'answer', 30), (1798, 'fire', 0), (1799, 'help_ems.ogg', 30)):
+        push_json(f, dict(t='phone_voice', id=number, line=line, volume=volume))
+    sounds.send(1799, 'help_answer')
+    sounds.expect()
+    for seq, line in enumerate(('answer', 'police', 'ems', 'fire', 'tow', 'busy', 'bye'), 1800):
+        event = dict(t='phone_voice', id=seq, line=line, volume=30)
+        push_json(f, event)
+        push_json(f, event)
+        sounds.expect('help_' + line)
+        push_json(f, dict(t='phone_voice', id=seq, line='stop'))
+    sounds.expect()
+
+
 def test_standby_prompts(f, sounds, card, empty):
     """Only a current call or text prompt can authorize a standby action."""
     socket_before, streams, polls = f.ws_connection, f.streams, len(f.polls)
@@ -1515,6 +1530,7 @@ def test_standby_notices(f, launch, sounds):
     sounds.expect()  # No sound from a notice snapshot or a local tap.
     for value in (0, -1, 2147483648, 1.0, '1', None):
         sounds.send(value, 'move')
+    test_operator_lines(f, sounds)
     sounds.send(1, 'custom.ogg')
     sounds.send(1, 'move')
     sounds.send(1, 'move')
@@ -1571,6 +1587,7 @@ def test_standby_notices(f, launch, sounds):
     standby, polls, upgrades = f.ws_connection, len(f.polls), f.upgrades
     assert empty()
     sounds.send(6, 'end')  # Duplicate from live mode.
+    push_json(f, dict(t='phone_voice', id=1810, line='busy', volume=30))
     for seq, cue in enumerate(('move', 'select', 'back'), 7):
         sounds.send(seq, cue)
     for seq, cue in enumerate(OUTGOING_CUES, 1200):

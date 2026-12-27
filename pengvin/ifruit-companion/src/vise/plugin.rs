@@ -15,6 +15,7 @@ use std::sync::{
 static RECEIVER: Mutex<Weak<Bridge>> = Mutex::new(Weak::new());
 pub(super) static READY: AtomicBool = AtomicBool::new(false);
 const SOUND: &str = "ifruit:sound_v1";
+const HELP: &str = "ifruit:help_v1";
 const RING: &str = "ifruit:ring_v1";
 
 #[derive(serde::Deserialize)]
@@ -95,7 +96,9 @@ unsafe extern "C" fn sound(_: usize, topic: Utf8, payload: Utf8) {
         };
         let receiver = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if let Some(bridge) = receiver {
-            if name == RING {
+            if name == HELP {
+                bridge.help_voice(body);
+            } else if name == RING {
                 bridge.mod_ring(body);
             } else if name == SOUND
                 && body.len() <= 64
@@ -180,6 +183,7 @@ unsafe fn init_plugin(host: *const Api, info: *mut Info) -> i32 {
             }
             listen(SOUND, sound);
             listen(RING, sound);
+            listen(HELP, sound);
             listen(standby::OFFER, phone_event);
             listen(notice::PREVIEW, phone_event);
         }

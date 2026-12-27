@@ -225,9 +225,9 @@ PengVIn recognises selected game phone sounds and standard VISE PhoneComms alert
 
 When a PhoneComms call connects or is declined, the Android ringtone stops even if a text chime is still playing. ViceHustling’s standard game ringtone also stops when the mod releases it. This requires both the updated companion mod and Android app.
 
-With iFruit open, compatible mods can also play a short tone when an outgoing call rings, connects or ends. For example, opening the in-game **911** tile in Help Me plays a pickup effect on Android. The operator’s voice stays in the game. Outgoing tones stop when you put iFruit away.
+With iFruit open, compatible mods can also play a short tone when an outgoing call rings, connects or ends. With the updated PengVIn and Android builds, opening the in-game **911** tile in Help Me plays the pickup effect and the operator’s greeting on Android. The phone also plays the mod’s prerecorded service responses, goodbye and tow-truck prompts. Adjust **Voice & phone volume** in Help Me to change the voice level. Outgoing audio stops when you put iFruit away.
 
-Mods with their own alerts can signal the companion through [PengVIn](../pengvin/ifruit-companion/sdk/README.md#phone-sounds) or [VISE](../pengvin/ifruit-companion/VISE.md#phone-sounds). Android plays built-in effects. Custom ringtones, voice calls and the PC audio mix stay on the PC.
+Mods with their own alerts can signal the companion through [PengVIn](../pengvin/ifruit-companion/sdk/README.md#phone-sounds) or [VISE](../pengvin/ifruit-companion/VISE.md#phone-sounds). Android plays built-in effects. Custom ringtones, live conversations and the PC audio mix stay on the PC.
 
 ## Wake during cutscenes
 

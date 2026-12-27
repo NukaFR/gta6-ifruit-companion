@@ -54,6 +54,37 @@ public final class PhoneSoundTest {
         require(!gate.accept(stale, PhoneSound.stopRing(6, 82), 83, true), "new connection");
     }
 
+    private static void operatorLines() {
+        Object socket = new Object();
+        PhoneSound.Gate gate = new PhoneSound.Gate();
+        gate.listen(socket, false);
+        for (Object bad : new Object[]{0, -1, 101, "30", 0.1, null}) {
+            require(PhoneSound.voice(1, "answer", bad, 0) == null, "invalid gain");
+        }
+        require(PhoneSound.voice(1, "other", 30, 0) == null, "unknown prompt");
+        require(PhoneSound.voice(1, "police.opus", 30, 0) == null, "no files");
+        require(PhoneSound.voice(0, "answer", 30, 0) == null, "zero handle");
+        int id = 1;
+        for (String line : new String[]{"answer","ems","fire","police","tow","busy","bye"}) {
+            PhoneSound event = PhoneSound.voice(++id, line, 30, 0);
+            require(event != null && event.channel == PhoneSound.Channel.OUTGOING
+                    && event.gain == 0.30f && !event.confirmedTouch, line);
+            require(gate.accept(socket, event, 1, true), "play " + line);
+            require(!gate.accept(socket, event, 2, true), "duplicate");
+            require(!gate.accept(socket, PhoneSound.voice(id-1, "stop", null, 3), 4, true), "old stop");
+        }
+        PhoneSound stop = PhoneSound.voice(id, "stop", null, 4);
+        require(gate.accept(socket, stop, 5, true) && !gate.accept(socket, stop, 6, true), "stop once");
+        gate.listen(socket, true);
+        PhoneSound muted = PhoneSound.voice(++id, "busy", 100, 0);
+        require(!gate.accept(socket, muted, 10, true), "no standby speech");
+        gate.listen(socket, false);
+        require(!gate.accept(socket, muted, 11, true), "no replay");
+        require(gate.accept(socket, PhoneSound.voice(++id,"police",20,0), 1,true), "police");
+        require(gate.accept(socket,event(id+1,"hangup"),2,true), "hangup");
+        require(!gate.accept(socket,PhoneSound.voice(id,"stop",null,3),4,true), "protect new effect");
+    }
+
     private static void outgoingCalls() {
         Object socket = new Object(), old = new Object();
         PhoneSound.Gate gate = new PhoneSound.Gate();
@@ -104,6 +135,7 @@ public final class PhoneSoundTest {
         overlappingAlerts();
         stopRinging();
         outgoingCalls();
+        operatorLines();
         for (String cue : new String[] {"move", "select", "back", "message", "ring", "end"}) {
             PhoneSound event = event(Integer.MAX_VALUE, cue);
             require(event != null && event.id == Integer.MAX_VALUE && cue.equals(event.cue), cue);

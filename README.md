@@ -84,7 +84,7 @@ On PengVIn, open **Apps** to use supported VISE menus, or tap icons on the uprig
 | **The Contractor** | Tap and scroll contracts, back out early on **Loading… · Back**, press **Back to cancel** an untouched binding in Controls, and receive live job texts. |
 | **VICEHUSTLING (TRAP)** | Tap or swipe between tabs, scroll lists, and reply to timed **TRAP** requests straight from standby. |
 | **Palmshift and VI-Stance** | Tap car cards, filters, search and presets; swipe catalog pages in Palmshift and hold presets in VI-Stance to save. |
-| **Boat Hoes, Trailer Hoes, Help Me (911) and FruitBridge** | Direct row taps, list scrolling, outgoing 911 call effects and launcher navigation. |
+| **Boat Hoes, Trailer Hoes, Help Me (911) and FruitBridge** | Direct row taps, list scrolling, outgoing 911 effects, Help Me operator prompts and launcher navigation. |
 | **Real Garages VI (Sunshine)** | Swipe and Select by default plus Marv's standby text alerts; an [optional touch build](pengvin/ifruit-companion/sdk/README.md#sunshine) adds direct taps. |
 | **PandaMart and Pandakea** | Shows shop pages with the [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch); an [optional shop build](pengvin/ifruit-companion/sdk/README.md#pandamart-and-pandakea) adds direct touch and an on-phone catalog index. |
 | **ViceNet** | [Optional PengVIn build](pengvin/ifruit-companion/sdk/README.md#vicenet) for opening and scrolling conversations. Experimental 2.2.40 adds text alerts and has unresolved crash reports. Compose and send with game controls. |

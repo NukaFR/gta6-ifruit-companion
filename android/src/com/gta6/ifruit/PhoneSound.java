@@ -16,6 +16,7 @@ final class PhoneSound {
     final String cue;
     final boolean confirmedTouch;
     final Channel channel;
+    final float gain;
     private final long startedMs;
 
     private PhoneSound(int id, String cue, Channel channel, long startedMs) {
@@ -23,7 +24,12 @@ final class PhoneSound {
     }
 
     private PhoneSound(int id, String cue, Channel channel, long startedMs, boolean confirmedTouch) {
+        this(id, cue, channel, startedMs, confirmedTouch, 1f);
+    }
+
+    private PhoneSound(int id, String cue, Channel channel, long startedMs, boolean confirmedTouch, float gain) {
         this.confirmedTouch = confirmedTouch;
+        this.gain = gain;
         this.id = id;
         this.cue = cue;
         this.channel = channel;
@@ -39,7 +45,24 @@ final class PhoneSound {
                 ? new PhoneSound((int)id, null, Channel.INCOMING, startedMs) : null;
     }
 
-    boolean stopsRing() { return cue == null; }
+    boolean stopsRing() { return cue == null && channel == Channel.INCOMING; }
+
+    // Only the fixed operator clips bundled with this APK can play. The
+    // wire ID identifies this playback, independent of the VISE handle.
+    static PhoneSound voice(Object id, Object line, Object volume, long startedMs) {
+        if (!(id instanceof Integer) || (int)id < 1 || !(line instanceof String)) return null;
+        switch ((String)line) {
+            case "stop":
+                return new PhoneSound((int)id, null, Channel.OUTGOING, startedMs);
+            case "answer": case "police": case "fire": case "ems":
+            case "busy": case "tow": case "bye":
+                if (!(volume instanceof Integer) || (int)volume < 1 || (int)volume > 100) return null;
+                return new PhoneSound((int)id, "help_" + line, Channel.OUTGOING, startedMs,
+                        false, (int)volume / 100f);
+            default:
+                return null;
+        }
+    }
 
     static PhoneSound from(Object id, Object cue, long startedMs) {
         return from(id, cue, startedMs, false);
@@ -69,9 +92,11 @@ final class PhoneSound {
         private final int[] recent = new int[16];
         private int next;
         private int ringing;
+        private int speaking;
 
         void listen(Object socket, boolean onStandby) {
             if (socket != owner) ringing = 0;
+            if (socket != owner || onStandby) speaking = 0;
             owner = socket;
             standby = onStandby;
         }
@@ -80,6 +105,7 @@ final class PhoneSound {
             if (socket == null || socket != owner) return false;
             owner = null;
             ringing = 0;
+            speaking = 0;
             return true;
         }
 
@@ -92,12 +118,18 @@ final class PhoneSound {
                 ringing = 0;
                 return true;
             }
+            if (event.cue == null) {
+                if (event.id != speaking || !current) return false;
+                speaking = 0;
+                return true;
+            }
             // Keep recent IDs through wake and reconnect. A muted event is
             // consumed too, so it can never be queued for later playback.
             for (int id : recent) if (id == event.id) return false;
             recent[next] = event.id;
             next = (next + 1) % recent.length;
             if (!active || (standby && !event.channel.alert()) || !current) return false;
+            if (event.channel == Channel.OUTGOING) speaking = event.cue.startsWith("help_") ? event.id : 0;
             if (event.channel == Channel.INCOMING) ringing = "ring".equals(event.cue) ? event.id : 0;
             return true;
         }
