@@ -4,7 +4,7 @@ use super::edit;
 use sha2::{Digest, Sha256};
 
 pub(super) fn supported(path: &str, source: &str) -> bool {
-    // 0.17.2-pengvin.1, with the same LF normalization as the staging code.
+    // Identical in 0.17.2-pengvin.1 and 0.20.0-pengvin.1 after LF normalization.
     path == "real_garages_phone.luau"
         && format!("{:x}", Sha256::digest(source.as_bytes()))
             == "564c724be855a35a4c769bfc9cb8737eee0a792cb573e6f88334fb383daa3f85"

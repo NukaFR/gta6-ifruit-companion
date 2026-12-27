@@ -1,0 +1,244 @@
+diff --git a/port/entry.cpp b/port/entry.cpp
+index 6a8b9bd..5ddc44a 100644
+--- a/port/entry.cpp
++++ b/port/entry.cpp
+@@ -3,6 +3,32 @@
+
+ namespace {
+ const vise_host_api_v1* g_running = nullptr;
++struct Updates {
++    vise_tick_fn search, jammer, tail, loadout, perf, phone;
++};
++Updates g_updates{};
++
++// Keep VISE's native fault guard around the plugin. A C++ exception must
++// neither cross the host ABI nor prevent the next feature from running.
++void update(vise_tick_fn fn, double dt, const char* error) noexcept
++{
++    if (!fn) return;
++    try {
++        fn(nullptr, dt);
++    } catch (...) {
++        vise::Host(g_running).log(VISE_LOG_ERROR, error);
++    }
++}
++
++void VISE_CALL on_tick(void*, double dt) noexcept
++{
++    update(g_updates.search, dt, "real garages: vehicle search tick failed");
++    update(g_updates.jammer, dt, "real garages: jammer tick failed");
++    update(g_updates.tail, dt, "real garages: tail tick failed");
++    update(g_updates.loadout, dt, "real garages: loadout tick failed");
++    update(g_updates.perf, dt, "real garages: performance tick failed");
++    update(g_updates.phone, dt, "real garages: phone tick failed");
++}
+ }
+
+ extern "C" vise_status_t VISE_CALL rg_vise_plugin_init(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+@@ -12,12 +38,16 @@ extern "C" vise_status_t VISE_CALL rg_vise_plugin_init(const vise_host_api_v1* h
+     if (g_running) return VISE_ERR_ALREADY_REGISTERED;
+     if (const auto st = vise::fill_info(info, "real-garages-vi", "0.20.0", "korpsicle"); st != VISE_OK) return st;
+     if (!rg::host().pengvin) return VISE_ERR_UNAVAILABLE;
++    // Reserve just one of VISE's shared tick slots for all six jobs
++    // before installing hooks, subscribing to events or starting the phone.
++    vise_handle_t tick{};
++    if (const auto st = api.register_tick(&on_tick, nullptr, &tick); st != VISE_OK) return st;
+     g_running = host;
+-    vehicle_search_start(api);
+-    jammer_start(api);
+-    loadout_start(api);
+-    perf_start(api);
+-    phone_start(api);
++    g_updates.search = vehicle_search_start(api);
++    g_updates.jammer = jammer_start(api);
++    g_updates.loadout = loadout_start(api, g_updates.tail);
++    g_updates.perf = perf_start(api);
++    g_updates.phone = phone_start(api);
+     return VISE_OK;
+ }
+
+@@ -25,6 +55,7 @@ extern "C" vise_status_t VISE_CALL rg_vise_plugin_init(const vise_host_api_v1* h
+ extern "C" void VISE_CALL rg_vise_plugin_shutdown(const vise_host_api_v1* host)
+ {
+     if (g_running != host) return;
+-    phone_stop();
++    if (g_updates.phone) phone_stop();
++    g_updates = {};
+     g_running = nullptr;
+ }
+diff --git a/port/platform.h b/port/platform.h
+index 52782a9..5985769 100644
+--- a/port/platform.h
++++ b/port/platform.h
+@@ -60,10 +60,10 @@ bool run_guarded(pengvin_guarded_fn fn, uintptr_t arg);
+ } // namespace rg
+
+ // The four parts, each an upstream plugin of its own. They start with a checked host.
+-void jammer_start(const vise::Host& api);
+-void loadout_start(const vise::Host& api);
+-void perf_start(const vise::Host& api);
+-void phone_start(const vise::Host& api);
++vise_tick_fn jammer_start(const vise::Host& api);
++vise_tick_fn loadout_start(const vise::Host& api, vise_tick_fn& tail);
++vise_tick_fn perf_start(const vise::Host& api);
++vise_tick_fn phone_start(const vise::Host& api);
+ void phone_stop();
+ // The port's own (vehicle_search.cpp).
+-void vehicle_search_start(const vise::Host& api);
++vise_tick_fn vehicle_search_start(const vise::Host& api);
+diff --git a/port/rgvi_loadout.cpp b/port/rgvi_loadout.cpp
+index 2ce09a7..ce30dd7 100644
+--- a/port/rgvi_loadout.cpp
++++ b/port/rgvi_loadout.cpp
+@@ -997,12 +997,12 @@ void VISE_CALL on_story(void*, vise_str_view_t, vise_str_view_t)
+
+ extern "C" void rg_settings_changed() { g_tell = true; }
+
+-void loadout_start(const vise::Host& api)
++vise_tick_fn loadout_start(const vise::Host& api, vise_tick_fn& tail)
+ {
+     g_api = api;
+     if (!api.has_events()) {
+         api.log(VISE_LOG_WARN, "rgvi-loadout: this VISE has no events; Loadout on Sunshine cars is off");
+-        return;
++        return nullptr;
+     }
+     vise_handle_t h{};
+     resolve();
+@@ -1026,14 +1026,13 @@ void loadout_start(const vise::Host& api)
+         api.log(VISE_LOG_WARN, "rgvi-loadout: the game's vehicle store isn't where this build expects it; it may put copies "
+                                "of your last vehicle back");
+     }
+-    if (g_base && matches(g_base + kPartFindRva, kPartFindStart, sizeof kPartFindStart) &&
+-        api.register_tick(&on_tail_tick, nullptr, &h) == VISE_OK) {
++    if (g_base && matches(g_base + kPartFindRva, kPartFindStart, sizeof kPartFindStart)) {
++        tail = &on_tail_tick;
+         g_tail_ok = true;
+     } else {
+         api.log(VISE_LOG_WARN, "rgvi-loadout: the game's list of parts isn't where this build expects it; No Plate Holder leaves "
+                                "the bracket on");
+     }
+-    api.register_tick(&on_tick, nullptr, &h);
+     api.subscribe_event("rgvi.loadout", &on_cars, nullptr, &h);
+     api.subscribe_event("rgvi.own", &on_own, nullptr, &h);
+     api.subscribe_event("rgvi.loadout.hello", &on_hello, nullptr, &h);
+@@ -1047,4 +1046,5 @@ void loadout_start(const vise::Host& api)
+     api.subscribe_event("rgvi.story.ask", &on_story, nullptr, &h);
+     on_hello(nullptr, {}, {});
+     api.log(VISE_LOG_INFO, "rgvi-loadout 2.8.0 loaded");
++    return &on_tick;
+ }
+diff --git a/port/rgvi_perf.cpp b/port/rgvi_perf.cpp
+index 48cc507..f1b1cc0 100644
+--- a/port/rgvi_perf.cpp
++++ b/port/rgvi_perf.cpp
+@@ -258,12 +258,12 @@ void VISE_CALL on_hello(void*, vise_str_view_t, vise_str_view_t)
+
+ } // namespace
+
+-void perf_start(const vise::Host& api)
++vise_tick_fn perf_start(const vise::Host& api)
+ {
+     g_api = api;
+     if (!api.has_hooks() || !api.has_events()) {
+         api.log(VISE_LOG_WARN, "rgvi-perf: this VISE has no hooks or events; no performance at Rafi's");
+-        return;
++        return nullptr;
+     }
+     vise_target_image_info_v1 image{};
+     image.size = sizeof image;
+@@ -282,9 +282,9 @@ void perf_start(const vise::Host& api)
+     vise_handle_t h{};
+     api.subscribe_event("rgvi.perf.ask", &on_ask, nullptr, &h);
+     api.subscribe_event("rgvi.perf.hello", &on_hello, nullptr, &h);
+-    if (g_on) api.register_tick(&on_tick, nullptr, &h);
+-    else api.log(VISE_LOG_WARN, "rgvi-perf: the game's performance test isn't where this build expects it (another game "
++    if (!g_on) api.log(VISE_LOG_WARN, "rgvi-perf: the game's performance test isn't where this build expects it (another game "
+                                 "version?); no performance at Rafi's");
+     on_hello(nullptr, {}, {});
+     api.log(VISE_LOG_INFO, g_on ? "rgvi-perf 1.0.0 loaded" : "rgvi-perf 1.0.0 loaded, off");
++    return g_on ? &on_tick : nullptr;
+ }
+diff --git a/src/phone/app/handset.rs b/src/phone/app/handset.rs
+index bb02b25..53cca70 100644
+--- a/src/phone/app/handset.rs
++++ b/src/phone/app/handset.rs
+@@ -45,10 +45,11 @@ impl App {
+                 // Even repeated taps only focus the button. Preserve its
+                 // action and tell the player how to confirm from the phone.
+                 let bank = self.bank();
++                let cash = self.cash();
+                 if let Some((question, page)) = &mut self.sheet {
+                     let mut hint = question.clone();
+                     hint.yes = "Use Select".to_owned();
+-                    *page = view::sheet(fonts, &hint, bank, self.focus.as_deref());
++                    *page = view::sheet(fonts, &hint, bank, cash, self.focus.as_deref());
+                 }
+             }
+             // GPS acts immediately. Some deliveries have no confirmation.
+@@ -57,7 +58,7 @@ impl App {
+             }
+             // These navigate, dismiss the question or open a new question.
+             "sheet/no" | "form-llc" | "lot/buy" | "car/cancel" | "home/offer" | "home/driver"
+-            | "home/market" | "home/tools" | "home/spend" | "home/mail" => {
++            | "home/letter" | "home/market" | "home/tools" | "home/spend" | "home/mail" => {
+                 self.press(now, &key, fonts)
+             }
+             _ if ["home/car/", "home/lot/", "market/", "lot/car/", "mail/"]
+@@ -122,8 +123,41 @@ mod tests {
+         (app, canvas)
+     }
+
++    fn starter(fee: u32) -> Value {
++        json!({"open":true,"llc":false,"llc_fee":fee,"bank":50000,"cash":100,
++            "lots":[{"id":"house","name":"Starter","owned":true,"slots":1}]})
++    }
++
+     fn letter() -> (App, Canvas) {
+-        open(json!({"open":true,"llc":false,"llc_fee":25000,"bank":50000}))
++        let (mut app, mut c) = open(starter(25000));
++        tap(&mut app, &mut c, "home/letter", 1);
++        assert_eq!(app.screen, Some(Screen::Letter));
++        (app, c)
++    }
++
++    #[test]
++    fn starter_mail_survives_an_idle_poll_and_redraws_for_new_text() {
++        let mut status = starter(25000);
++        let (mut app, mut c) = open(status.clone());
++        let poll = || Call {
++            name: "ssr.status",
++            until: 10.,
++            what: Waiting::Status,
++        };
++        app.answer(1.5, poll(), Ok(status.clone()), &c.fonts);
++        assert!(!app.draw(&mut c));
++        assert_ne!(app.focus(), Some("home/mail"));
++        let old = point(&app, "home/mail", 1);
++        status["unread"] = json!(1);
++        status["messages"] = json!([{"id":"house","preview":"Your space","read":false}]);
++        app.answer(3., poll(), Ok(status), &c.fonts);
++        app.handset(3., 1, &old, &c.fonts);
++        assert!(app.draw(&mut c));
++        assert_eq!(app.screen, Some(Screen::Home));
++        assert!(app.take_messages().is_empty());
++        tap(&mut app, &mut c, "home/mail", 2);
++        assert_eq!(app.screen, Some(Screen::Thread));
++        assert_eq!(app.take_messages()[0]["fn"], "ssr.read_all");
+     }
+
+     fn point(app: &App, key: &str, seq: u64) -> Value {
+@@ -168,12 +202,7 @@ mod tests {
+         tap(&mut app, &mut c, "sheet/no", 2);
+         assert!(app.sheet.is_none());
+         tap(&mut app, &mut c, "form-llc", 3);
+-        app.take(
+-            0.,
+-            &json!({"open":true,"llc":false,"llc_fee":35000,"bank":50000}),
+-            &c.fonts,
+-        )
+-        .unwrap();
++        app.take(0., &starter(35000), &c.fonts).unwrap();
+         assert!(app.draw(&mut c));
+         app.handset(0., 4, &json!({"seq":4,"b":"a"}), &c.fonts);
+         assert!(app.sheet.is_none());

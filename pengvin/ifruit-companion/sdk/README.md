@@ -87,21 +87,28 @@ Keep the original notices, GPL and MIT licenses with local builds. The patch inc
 
 ## Sunshine
 
-Use this optional build for direct touch in Real Garages VI 0.17.2-pengvin.1. With the standard build, a tap anywhere chooses the highlighted option. The companion reads the input mode from Sunshine’s own frames.
+Use this optional build for direct touch in Real Garages VI 0.20.0-pengvin.1 or 0.17.2-pengvin.1. With the standard build, a tap anywhere chooses the highlighted option. The companion reads the input mode from Sunshine’s own frames.
 
-VISE 0.9.10 has 16 native tick slots for all plugins. This build shares one slot across vehicle search, the jammer, loadouts and the phone. It runs those updates in their original order and leaves three more slots available for other mods. If the table is already full, setup stops before installing any of those features.
+This build uses one shared VISE tick slot. It runs vehicle search, the jammer, loadouts and the phone in their original order. Version 0.20.0 also keeps the optional plate and performance updates in that sequence. If the table is full, setup stops before installing any of those features.
 
 ### Build a separate garage mod
 
-Use the [same Linux toolchain and pinned community catalog](#build-a-separate-copy) as the shops, plus a C++ compiler and the original [real-garages-vi-0.17.2.zip](https://github.com/korpsicle/real-garages-vi/releases/tag/v0.17.2) from korpsicle. Cache the dependencies from that catalog revision with `cargo fetch --locked --manifest-path real-garages-vi/Cargo.toml` if needed. From this SDK directory run the following.
+Use the [Linux toolchain](#build-a-separate-copy), a C++20 compiler and the original ZIP from korpsicle. The builder chooses the source revision by the ZIP’s size and SHA-256 digest. Your local community catalog needs the matching Git objects.
+
+| Upstream ZIP | Catalog commit |
+| --- | --- |
+| [real-garages-vi-0.20.0.zip](https://github.com/korpsicle/real-garages-vi/releases/tag/v0.20.0) | `8c8e419bbe311e4fa19d88914a4ad8b2f41d4aaf` |
+| [real-garages-vi-0.17.2.zip](https://github.com/korpsicle/real-garages-vi/releases/tag/v0.17.2) | `4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1` |
+
+Cache the dependencies from that catalog revision with `cargo fetch --locked --manifest-path real-garages-vi/Cargo.toml` if needed. From this SDK directory run the following.
 
 ```sh
 out=$(mktemp -d)
 python3 build_sunshine.py /path/to/pengvin-community-mods \
-  /path/to/real-garages-vi-0.17.2.zip "$out/real-garages-vi"
+  /path/to/real-garages-vi-0.20.0.zip "$out/real-garages-vi"
 ```
 
-The [builder](build_sunshine.py) checks the ZIP against the catalog digest and takes only the missing script modules and phone-kit notice from it. It applies the [touch patch](real-garages-vi-0.17.2.patch) to a temporary copy of the pinned PengVIn port, runs the Rust and C++ tests offline and checks that the scripts and artwork are unchanged. Keep both builder scripts together. The archive includes the [Real Garages VI MIT notice](LICENSE-Real-Garages-VI-MIT.txt). The garage mod and its assets stay separate.
+The [builder](build_sunshine.py) checks the ZIP against the catalog digest and takes only the missing script modules and phone-kit notice from it. It applies the [shared touch code](real-garages-vi-0.17.2.patch) and any [0.20.0 changes](real-garages-vi-0.20.0.patch) to a temporary copy of the pinned PengVIn port, runs the Rust and C++ tests offline and checks that the scripts and artwork are unchanged. Keep both patches and the builder scripts together. The archive includes the [Real Garages VI MIT notice](LICENSE-Real-Garages-VI-MIT.txt). The garage mod and its assets stay separate.
 
 Use the new folder as the only copy of Real Garages VI in a separate profile with VISE and the companion enabled. Restart the title. The builder leaves your current mods, settings and saves alone.
 

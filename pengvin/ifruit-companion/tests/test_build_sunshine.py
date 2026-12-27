@@ -23,13 +23,15 @@ class SunshineBuilder(unittest.TestCase):
     def pin(self):
         self.git("add", ".")
         self.git("commit", "-qm", "fixture")
-        builder.COMMIT = self.git("rev-parse", "HEAD")
-        builder.PINNED = {k: self.git("rev-parse", f"HEAD:{k}") for k in builder.PINNED}
+        release = builder.RELEASES["0.17.2"]
+        builder.RELEASES["0.17.2"] = release._replace(
+            commit=self.git("rev-parse", "HEAD"),
+            pinned={k: self.git("rev-parse", f"HEAD:{k}") for k in release.pinned})
 
-    def pin_archive(self):
+    def pin_archive(self, version="0.17.2"):
         data = self.archive.read_bytes()
-        builder.ZIP_SIZE = len(data)
-        builder.ZIP_SHA256 = hashlib.sha256(data).hexdigest()
+        builder.RELEASES[version] = builder.RELEASES[version]._replace(
+            size=len(data), sha256=hashlib.sha256(data).hexdigest())
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -45,11 +47,12 @@ class SunshineBuilder(unittest.TestCase):
         (self.root / "LICENSE").write_text("GPL")
         (self.sdk / "real-garages-vi-0.17.2.patch").write_text(
             "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-stock\n+touch\n")
-        for key in ("SDK", "COMMIT", "PINNED", "ZIP_SIZE", "ZIP_SHA256"):
+        for key in ("SDK", "RELEASES"):
             mock = patch.object(builder, key, getattr(builder, key))
             mock.start()
             self.addCleanup(mock.stop)
         builder.SDK = self.sdk
+        builder.RELEASES = builder.RELEASES.copy()
         for path in ("sdk/pengvin-mod/LICENSE", "vise-bridge/Cargo.toml", "Cargo.toml",
                      "rust-toolchain.toml", "unrelated"):
             file = self.repo / path
@@ -125,10 +128,31 @@ if os.environ["STUB_FAIL"] == "script":
         self.assertFalse((self.out / "scripts/private.luau").exists())
         self.assertEqual(len(list((self.out / "scripts/lib").iterdir())), 32)
 
-    def test_zip_bytes_and_catalog_pins_checked_before_cargo(self):
-        with patch.dict(builder.PINNED, {"vise-bridge": "0" * 40}), self.assertRaises(ValueError):
+    def test_current_archive_selects_matching_sources_and_patch_series(self):
+        with zipfile.ZipFile(self.archive, "a") as z:
+            for i in range(31, 86):
+                z.writestr(f"scripts/lib/real_garages_{i}.luau", str(i))
+        self.pin_archive("0.20.0")
+        # Without the matching catalog snapshot, this must fail before Cargo.
+        with self.assertRaises(ValueError):
             self.build()
-        with patch.object(builder, "ZIP_SHA256", "0" * 64), self.assertRaises(ValueError):
+        self.assertFalse(self.log.exists())
+        old = builder.RELEASES["0.17.2"]
+        builder.RELEASES["0.20.0"] = builder.RELEASES["0.20.0"]._replace(
+            commit=old.commit, pinned=old.pinned)
+        (self.sdk / "real-garages-vi-0.17.2.patch").write_text(
+            "--- a/port/entry.cpp\n+++ b/port/entry.cpp\n@@ -1 +1 @@\n-legacy\n+unused\n"
+            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-stock\n+shared\n")
+        (self.sdk / "real-garages-vi-0.20.0.patch").write_text(
+            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-shared\n+touch\n")
+        self.build()
+        self.assertEqual(len(list((self.out / "scripts/lib").iterdir())), 87)
+
+    def test_zip_bytes_and_catalog_pins_checked_before_cargo(self):
+        with patch.dict(builder.RELEASES["0.17.2"].pinned, {"vise-bridge": "0" * 40}), self.assertRaises(ValueError):
+            self.build()
+        self.archive.write_bytes(b"X" + self.archive.read_bytes()[1:])
+        with self.assertRaises(ValueError):
             self.build()
         self.archive.write_bytes(b"partial")
         with self.assertRaises(ValueError):

@@ -184,6 +184,7 @@ def verify_pengvin():
             "sdk/LICENSE-PandaMart-MIT.txt",
             "sdk/build_sunshine.py",
             "sdk/real-garages-vi-0.17.2.patch",
+            "sdk/real-garages-vi-0.20.0.patch",
             "sdk/LICENSE-Real-Garages-VI-MIT.txt",
             "sdk/build_vicenet.py",
             "sdk/vicenet-2.2.3.patch",
