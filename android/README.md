@@ -124,6 +124,14 @@ By default the test checks the relay download and installs the freshly built APK
 
 The emulator checks sound events with host audio disabled. It briefly enables the `iFruitAudio` debug tag and counts successful SoundPool starts for the app process. Only the type of effect is logged. Use a real phone to judge volume and timing.
 
+Run the separate handset regression with the same SDK and Python prerequisites.
+
+```sh
+IFRUIT_TEST_BUNDLED_APK=1 python3 android/tests/handset_emulator.py
+```
+
+This starts a fresh Android 16 emulator, verifies its identity and installs the signed APK from the local relay. It drives the virtual gyroscope, measures camera movement with smoothing on and off, then checks three incoming calls over the keyguard. The last two calls have an unread message present. Notification permissions and the swipe lock are set only on that disposable emulator. This check uses synthetic caller details. The [physical test record](../docs/handset-080.md) covers the actual game portrait and ringtone.
+
 To check captures from both games, set `IFRUIT_REPLAY_DIR` to a directory containing six 512×1024 JPEGs. Use `pengvin-buckme.jpg`, `pengvin-news.jpg`, `pengvin-comments.jpg` and the corresponding three `vodka-` names. Use frames with a visible card, article and comments. The emulator test streams each frame through the native relay and compares the page body on Android against that frame. Separately check that the original frames contain content, since a blank source would also match a blank screen.
 
 Set `IFRUIT_SCREENSHOTS` to a directory to save PNG captures of the test app’s setup, tall home screen, control sheet, wide layout and waiting state. Only the temporary emulator and dummy pairing are used.

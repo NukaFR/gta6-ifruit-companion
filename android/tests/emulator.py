@@ -1926,7 +1926,7 @@ def test_standby_notices(f, launch, sounds):
     test_live_call_handoff(f)
 
 
-def test_relay(f, scratch):
+def test_relay(f, scratch, exercise):
     """Run the complete device suite through the actual native proxy."""
     native = ROOT / 'pengvin/ifruit-companion/native'
     binary = scratch / 'relay'
@@ -1955,7 +1955,7 @@ def test_relay(f, scratch):
             assert apk.read_bytes() == (native / 'assets' / apk.name).read_bytes()
             if os.getenv('IFRUIT_TEST_BUNDLED_APK') != '1':
                 apk = ROOT / 'android/iFruitCompanion.apk'
-            test_app(f, phone, url.split('#')[1], local, apk)
+            exercise(f, phone, url.split('#')[1], local, apk)
         finally:
             helper.stdin.close()
             helper.wait(timeout=5)
@@ -2286,7 +2286,7 @@ def test_app(f, port, code, local, apk):
         shell("setprop log.tag.iFruitAudio ''")
 
 
-def main():
+def main(exercise=test_app):
     # Never install or send input to an existing emulator or physical phone.
     if SERIAL in subprocess.check_output([ADB, 'devices']).decode():
         raise SystemExit('Test port in use. Set IFRUIT_EMULATOR_PORT to another free even port.')
@@ -2315,7 +2315,7 @@ def main():
                 wait_for(lambda: shell('getprop sys.boot_completed') == '1', timeout=90)
                 if NAME not in adb('emu', 'avd', 'name').decode().splitlines():
                     raise RuntimeError('Unexpected AVD')
-                test_relay(f, Path(avds))
+                test_relay(f, Path(avds), exercise)
             finally:
                 emulator.terminate()
                 try:

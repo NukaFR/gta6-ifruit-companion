@@ -1,0 +1,164 @@
+"""Exercise the signed handset app through the native relay in a fresh Android 36 AVD."""
+import re
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+
+import emulator
+from emulator import APP, HOME, adb, push_json, shell, tap, views, wait_for
+
+
+def ids():
+    return {line.split('|')[2] for line in shell('cmd notification list').splitlines()
+            if line.startswith(f'0|{APP}|')}
+
+
+def locked():
+    return re.search(r'(?m)^\s*showing=true$', shell('dumpsys window policy')) is not None
+
+
+def power():
+    return shell('dumpsys power | grep "^  mWakefulness="').split('=')[-1]
+
+
+def ringing():
+    return APP + '/.IncomingCallActivity' in shell(
+        'dumpsys activity activities | grep topResumedActivity || true')
+
+
+def background(f):
+    def push(**kwargs):
+        push_json(f, dict(t='status', ok=True, game_hooked=True, phone_visible=False,
+                          viewer=False, ws=True, batch_input=True, standby_notices=True, **kwargs))
+
+    def call(number, name):
+        push(game_call=dict(id=number, name=name, remaining_ms=9000))
+
+    f.visible = False
+    push()
+    for number in range(1, 4):
+        shell('input keyevent 223')
+        wait_for(lambda: power() == 'Asleep' and locked())
+        if number == 2:
+            push(game_message=dict(id=10, name='Sender', kind='sms', body='Still here',
+                                   remaining_ms=6000))
+            wait_for(lambda: '803' in ids())
+            time.sleep(1.5)
+        assert power() == 'Asleep' and locked()
+        assert ('803' in ids()) == (number >= 2)
+        call(number, 'iFruit')
+        wait_for(lambda: '802' in ids())
+        try:
+            wait_for(lambda: power() == 'Awake' and locked() and ringing(), timeout=4)
+        except AssertionError:
+            raise AssertionError(f'Call {number}: power={power()}, locked={locked()}, '
+                                 f'resumed={ringing()}, notifications={ids()}') from None
+        # In the title the caller's name and image can arrive after the sound.
+        time.sleep(2.2)
+        call(number, 'Story caller')
+        time.sleep(.5)
+        xml = shell('uiautomator dump /data/local/tmp/call.xml >/dev/null && cat /data/local/tmp/call.xml')
+        texts = {n.get('text') for n in ET.fromstring(xml).iter('node') if n.get('package') == APP}
+        assert {'Story caller', 'Silence'} <= texts, texts
+        push()
+        wait_for(lambda: not ringing() and '802' not in ids() and '801' in ids())
+        assert locked() and ('803' in ids()) == (number >= 2)
+        print(f'Locked call {number} woke, updated and closed with notifications {sorted(ids())}', flush=True)
+        time.sleep(1)
+
+
+def motion(f):
+    # Goldfish's fused game rotation vector consumes the uncalibrated gyroscope.
+    assert b'gyroscope-uncalibrated: enabled' in adb('emu', 'sensor', 'status')
+
+    def spin(speed):
+        assert b'OK' in adb('emu', 'sensor', 'set', 'gyroscope-uncalibrated', f'0:{speed}:0')
+
+    def measure(rate, intervals, period):
+        time.sleep(.8)
+        f.events.clear()
+        start = time.monotonic()
+        try:
+            for i in range(intervals):
+                spin(rate if i % 2 == 0 else -rate)
+                time.sleep(max(0, start + (i + 1) * period - time.monotonic()))
+        finally:
+            spin(0)
+        time.sleep(.8)
+        events = [a for path, a in f.events if path == '/api/look']
+        assert events and all(a.get('route_id') == '49' for a in events), events[:3]
+        dx = [float(a['dx']) for a in events]
+        return sum(dx), sum(map(abs, dx))
+
+    def camera():
+        f.visible = f.camera = True
+        f.frame_route = 49
+        f.image = HOME[:2] + b'\xff\xef\x00\x10IFRT1:00000031' + HOME[2:]
+        wait_for(lambda: 'camGyro' in views())
+        assert 'Game Rotation Vector Sensor' in shell('dumpsys sensorservice')
+        time.sleep(1)
+        f.events.clear()
+        time.sleep(.6)
+        assert not any(path == '/api/look' for path, _ in f.events)
+        # Opposite sustained pans. Base mapping is 1800 counts per radian.
+        for speed in [.3, -.3]:
+            actual, _ = measure(speed, 1, .72)
+            expected = -speed * .72 * 1800
+            assert abs(actual / expected - 1) < .15, (actual, expected)
+            print(f'Pan {actual:.1f} counts, expected {expected:.1f}', flush=True)
+        # Total travel, not net drift. Use both polarities to reduce timing bias.
+        travel = sum(measure(speed, 24, 1 / 16)[1] for speed in [.18, -.18])
+        f.camera = f.visible = False
+        f.frame_route = None
+        f.image = HOME
+        wait_for(lambda: 'standbySetup' in views())
+        f.events.clear()
+        try:
+            spin(.3)
+            time.sleep(.5)
+        finally:
+            spin(0)
+        assert not any(path == '/api/look' for path, _ in f.events)
+        return travel
+
+    smooth = camera()
+    tap(views()['standbySetup'])
+    ui = views()
+    assert ui['chkSmooth'].get('checked') == 'true'
+    tap(ui['chkSmooth'])
+    f.visible = True
+    tap(ui['connectBtn'])
+    raw = camera()
+    print(f'8 Hz total movement with stabilization {smooth:.1f}, without {raw:.1f}', flush=True)
+    assert 0 < smooth < .65 * raw, (smooth, raw)
+
+
+def exercise(f, port, code, local, apk):
+    # emulator.main has already checked the new AVD identity. No external device is used.
+    shell('settings put secure immersive_mode_confirmations confirmed')
+    shell('wm size 1080x2520')
+    shell('wm dismiss-keyguard')
+    adb('install', '--no-incremental', '-r', apk)
+    adb('reverse', 'tcp:' + port, 'tcp:' + port)
+    shell(f'pm grant {APP} android.permission.POST_NOTIFICATIONS')
+    shell(f'cmd appops set {APP} USE_FULL_SCREEN_INTENT allow')
+    link = 'ifruit://pair?host=' + urllib.parse.quote('http://127.0.0.1:' + port, safe='') + '&code=' + code
+    shell('am', 'start', '-W', '-a', 'android.intent.action.VIEW',
+          '-c', 'android.intent.category.BROWSABLE', '-d', "'" + link + "'")
+    time.sleep(1)
+    tap(views()['connectBtn'])
+    wait_for(lambda: len(f.polls) >= 3)
+    motion(f)
+    tap(views()['standbySetup'])
+    ui = views()
+    assert ui['chkSmooth'].get('checked') == 'false'
+    assert ui['chkHandset'].get('checked') == 'false'
+    tap(ui['chkHandset'])
+    tap(ui['connectBtn'])
+    wait_for(lambda: '801' in ids() and f.upgrades > 0)
+    shell('locksettings set-disabled false')
+    background(f)
+
+
+if __name__ == '__main__':
+    emulator.main(exercise)

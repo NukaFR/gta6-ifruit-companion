@@ -404,6 +404,9 @@ public final class HandsetService extends Service implements WsClient.Listener {
         PhonePrompt p = target;
         Notification.Builder b =
                 card(CALLS, caller, p == null ? "Game call · Answer in game" : p.phaseLabel())
+                        // Android 16 can auto-group a call with an unread message
+                        // and silence the full-screen alert. Keep calls separate.
+                        .setGroup(CALLS)
                         .setCategory(Notification.CATEGORY_CALL)
                         .setOngoing(true);
         if (picture != null)
