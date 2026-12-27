@@ -351,6 +351,31 @@ assert(sent[#sent].back_only and not sent[#sent].swipe_values)
 form.close()
 print("Opt-in adjustments, control identity and page isolation passed")
 
+-- Back drawn inside a menu should sound like the Back button. Only the
+-- receipt for an accepted tap can carry this hint, never a new event.
+do
+    local phone = sdk().bind("example.arrow", {action_receipts=true})
+    phone.poll(77, "page")
+    listener({kind="probe", target=77, challenge=98})
+    phone.poll(77, "page")
+    local rev = sent[#sent].revision
+    for seq, kind in {"tap", "tap", "back"} do
+        listener({kind=kind, target=77, challenge=98, app="example.arrow",
+            revision=rev, seq=seq, x=.06, y=.05})
+        local function hit() return if seq == 1 then "back" else "accept" end
+        local key, _, _, confirm, original = phone.step(77,"page","page",false,
+            {back=true,accept=true}, hit)
+        assert(key == (if seq == 2 then "accept" else "back"))
+        local n = #sent
+        confirm()
+        confirm()
+        assert(#sent == n+1 and sent[n+1].action_seq == seq)
+        assert(sent[n+1].tap_back == (if seq == 1 then true else nil))
+        assert(table.isfrozen(original) and table.isfrozen(sent[n+1]))
+    end
+    phone.close()
+end
+
 local idle = sdk().bind("example.static")
 for _, bad in {-1, 3.5, 2147483648} do
     idle.poll(bad, "page")

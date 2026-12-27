@@ -297,7 +297,7 @@ local function buttons()"#,
     end
     if key == "back" then
         -- Closing releases the page and invalidates its receipt.
-        if confirm then confirm() end
+        if confirm then confirm("back") end
         back = true
     elseif key == "accept" then accept = true
     elseif key == "left" or key == "right" then side = key

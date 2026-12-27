@@ -2,7 +2,7 @@
 local function run(mode)
     local callbacks, reply, physical, display = {}, nil, nil, 35
     local launch, presses, lastPress = true, 0, nil
-    local moves, clicks = 0, {}
+    local moves, clicks, tappedBack = 0, {}, nil
     local function noop() end
     local function down(key) return physical == key end
     local vise = {
@@ -13,6 +13,7 @@ local function run(mode)
                     if value.action_seq then
                         assert(value.target == 321 and value.challenge == 91)
                         assert(value.revision == reply.revision and value.app == reply.app)
+                        if value.tap_back then tappedBack = value.action_seq end
                         table.insert(clicks, value.action_seq)
                     elseif value.scroll_seq then moves += 1 else reply = value end
                 end
@@ -200,6 +201,7 @@ local function run(mode)
             assert(presses == 6 and lastPress.row == 1 and lastPress.key == "enter")
             showCars(8, "Taco Bomb", spaces, 2)
             tap(.06,.05)
+            assert(tappedBack == seq, "the painted arrow should sound like Back")
             assert(open and lastPress.key == "back" and lastPress.row == 0 and presses == 7)
             clicked()
             showCars(9, "", garages, 0)

@@ -168,16 +168,25 @@ function API.bind(name, options)
     end
     -- Opt-in menus confirm the exact hit after dispatch, before rendering.
     -- Keep the original identity even if a worker answers on a later tick.
-    local function confirmation(action)
+    local function confirmation(action, resolved)
+        local tap = action.kind == "tap"
         local receipt = table.freeze({
             app=name, target=target, challenge=challenge, revision=revision, action_seq=action.seq,
         })
         local sent = false
-        local function confirm()
+        local function confirm(hit)
             if sent or target ~= receipt.target or challenge ~= receipt.challenge
                 or revision ~= receipt.revision then return end
             sent = true
-            pcall(vise.events.emit, "ifruit:page_v1", receipt)
+            -- Raw poll users resolve the hit themselves. Keep the immutable
+            -- worker receipt intact, including for older native callers.
+            local report = receipt
+            if tap and (resolved or hit) == "back" then
+                report = table.clone(receipt)
+                report.tap_back = true
+                table.freeze(report)
+            end
+            pcall(vise.events.emit, "ifruit:page_v1", report)
         end
         return confirm, receipt
     end
@@ -215,7 +224,7 @@ function API.bind(name, options)
                 and action.held_ms <= 30000 then held = action.held_ms end
         end
         if buttons[kind] and allowed[kind] == true then
-            if actionReceipts then return kind, item, held, confirmation(action) end
+            if actionReceipts then return kind, item, held, confirmation(action, kind) end
             return kind, item, held
         end
         return nil

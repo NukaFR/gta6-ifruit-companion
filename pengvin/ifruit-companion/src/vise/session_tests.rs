@@ -905,6 +905,45 @@ fn rejected_held_or_cancelled_provider_actions_have_no_sound() {
 }
 
 #[test]
+fn back_arrow_receipt_only_relabels_the_matching_tap() {
+    use crate::cues::Cue;
+    let (mut s, challenge, now) = connected();
+    let mut p = page(challenge, 1);
+    p.action_receipts = true;
+    assert!(s.acknowledge(p, now));
+
+    for (delay, tap, back) in [(0, true, true), (50, true, false), (100, false, false)] {
+        let now = now + Duration::from_millis(delay);
+        if !tap {
+            assert!(s.buttons(&[key(0x0d)], false));
+        } else {
+            s.contact_from(Some((0.06, 0.05, true)), None, None, Some(71));
+            s.contact_from(Some((0.06, 0.05, false)), None, None, Some(71));
+        }
+        let action = s.next_action(SCREEN.id, now).unwrap();
+        let mut json = serde_json::json!({"app":"contractor", "target":SCREEN.id,
+            "challenge":challenge, "revision":1, "action_seq":action["seq"]});
+        let plain: ActionReceipt = serde_json::from_value(json.clone()).unwrap();
+        json["tap_back"] = true.into();
+        let arrow: ActionReceipt = serde_json::from_value(json.clone()).unwrap();
+        json["cue"] = "ring".into();
+        assert!(serde_json::from_value::<ActionReceipt>(json).is_err());
+        if back {
+            assert_eq!(s.confirm_action(&arrow, now + TIMEOUT), None);
+            assert_eq!(s.confirm_action(&arrow, now), Some(Cue::Back));
+            assert_eq!(s.feedback_socket(), Some(71));
+        } else {
+            if !tap {
+                assert_eq!(s.confirm_action(&arrow, now), None);
+            }
+            assert_eq!(s.confirm_action(&plain, now), Some(Cue::Select));
+        }
+        assert_eq!(s.confirm_action(&arrow, now), None);
+        assert_eq!(s.confirm_action(&plain, now), None);
+    }
+}
+
+#[test]
 fn action_receipts_replace_redraw_guesses_only_for_opted_in_pages() {
     use crate::cues::Cue;
     let (mut s, challenge, now) = connected();
@@ -914,6 +953,7 @@ fn action_receipts_replace_redraw_guesses_only_for_opted_in_pages() {
         challenge,
         revision: 1,
         action_seq: 1,
+        tap_back: false,
     };
     assert!(s.buttons(&[key(0x0d)], false));
     s.next_action(SCREEN.id, now).unwrap();

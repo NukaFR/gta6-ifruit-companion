@@ -53,7 +53,8 @@ pub(super) struct ScrollReceipt {
     scroll_seq: u32,
 }
 
-// An app may confirm a consumed action but cannot choose the sound.
+// Only the app knows whether a tap hit its painted Back control.
+// Other inputs always keep their original meaning.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ActionReceipt {
@@ -62,6 +63,8 @@ pub(super) struct ActionReceipt {
     challenge: u32,
     revision: u32,
     action_seq: u32,
+    #[serde(default)]
+    tap_back: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +131,7 @@ pub(crate) struct Session {
     sent: Option<Instant>,
     feedback: Option<Cue>,
     feedback_socket: Option<u64>,
+    feedback_is_tap: bool,
     scroll_pending: bool,
 }
 impl Session {
@@ -269,16 +273,17 @@ impl Session {
         false
     }
     pub(super) fn confirm_action(&mut self, receipt: &ActionReceipt, now: Instant) -> Option<Cue> {
-        if self.owner.as_ref()?.app != receipt.app {
+        if self.owner.as_ref()?.app != receipt.app || (receipt.tap_back && !self.feedback_is_tap) {
             return None;
         }
-        self.confirm_dispatch(
+        let cue = self.confirm_dispatch(
             receipt.target,
             receipt.challenge,
             receipt.revision,
             receipt.action_seq,
             now,
-        )
+        )?;
+        Some(if receipt.tap_back { Cue::Back } else { cue })
     }
     // A display and challenge have at most one owner. A competing app
     // causes a conflict until a fresh challenge, even on the same target.
@@ -803,6 +808,7 @@ impl Session {
             self.sent = Some(now);
             self.scroll_pending = a.kind == "scroll" && self.owner.is_some();
             self.feedback_socket = a.touch_socket;
+            self.feedback_is_tap = a.kind == "tap";
             self.feedback = match a.kind {
                 "tap" | "accept" => Some(Cue::Select),
                 "back" => Some(Cue::Back),
