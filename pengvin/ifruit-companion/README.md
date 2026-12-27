@@ -7,7 +7,7 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 - PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title). Direct attachments use the shared detour API in ABI 1.6 and title 1.0.2.1. Composed phone apps require the phone API (ABI 1.7+) and a compatible post-paint renderer. Without these observers, the native phone still works.
 - A trusted private IPv4 network or Tailscale. The mod starts the bundled native relay through PengVIn’s network-enabled programs API. Source builds need Go 1.23+.
 - The Android companion APK (`iFruitCompanion.apk` v0.8.0).
-- Optional: write access to `/dev/uinput` on Linux for phone camera gyro aiming, shutter (`take`), and zoom (`zoom_in` / `zoom_out`). Without `/dev/uinput` access, those endpoints return `503 Service Unavailable` (`uinput_unavailable`); all other phone features keep working.
+- Camera motion uses the game’s own look controls. Shutter and zoom use PengVIn’s title input queue. No virtual mouse or Linux input-device permissions are needed for the camera.
 
 ## Standby notices
 
@@ -142,7 +142,7 @@ Send a single `input` request over WebSocket or HTTP with the displayed frame’
 
 While the title loads, the bundled relay sends a keepalive every second until the first phone frame arrives. This keeps Android from timing out and reconnecting mid-wake. Once streaming starts, the app can still detect a stalled stream. Install Android updates over the existing app to keep your pairing.
 
-Keep pairing credentials private. With write access to `/dev/uinput`, anyone with those credentials can control the virtual mouse while the title has focus and the phone camera is active.
+Keep pairing credentials private. A paired device can operate the viewfinder while the game has focus and its phone camera is open.
 
 ## Pair with Android v0.8.0
 
@@ -172,8 +172,8 @@ A fresh QR replaces the previous one. Never share screenshots containing a live 
 
 ## What's new in v0.2.9
 
-- **Scoped `/dev/uinput` virtual mouse control:** `/api/look` and `/api/camera` mouse actions (`take`, `zoom_in`, `zoom_out`) now require the title to be ready, the title window to be focused (and focus not held), and the phone camera viewfinder to be active — returning `409 Conflict` (`camera_inactive`) or `503 Service Unavailable` (`loading` / `unfocused` / `uinput_unavailable`) otherwise. State is rechecked immediately before emitting to `/dev/uinput`, and queued events are cleared on focus or camera loss.
-- **Non-blocking camera mouse worker:** moved `/dev/uinput` open (350 ms registration wait) and 70 ms shutter holds onto a single lazily-started `ifruit-uinput` worker thread (always releasing `BTN_LEFT` on focus loss or shutdown).
+- **Camera input in 0.8.0** uses native look axes and queued shutter and zoom keys. Input expires on camera exit, focus loss or disconnect. Earlier versions used a virtual mouse.
+- **Stale motion** is discarded after a gap of 75 ms. The viewfinder preserves physical controls when there is no pending input from the handset.
 - **Release build hardening:** `/api/camera?action=key&vk=...` is now gated behind `#[cfg(debug_assertions)]` (rejected with `400 Bad Request` in release builds).
 - **Hook safety & shutdown:** wrapped `before_phone_switch`, `read_screen`, and all six phone-touch callbacks in `catch_unwind`; added a shared `HOOK_GATE` so a partial touch-hook stage stays completely inert and `shutdown()` disarms touch hooks cleanly; verified the offset target prologue at `FWUI_CTRL_SET_TARGET + len`.
 - **Off-thread Gallery & viewfinder work:** moved Gallery directory scanning, JPEG decoding/resizing, and camera viewfinder frame scaling onto the `ifruit-jpeg` encoder thread; fixed `saves_dir()` to prefer `XDG_DATA_HOME` over `~/.local/share`.
@@ -279,7 +279,7 @@ After updating a manual build, check a News story and the BuckMe account card. A
 
 ## What's new in v0.2.4
 
-- **Phone camera viewfinder on the companion**: opening the Camera app or a selfie reply switches the game to its square viewfinder instead of drawing the phone screen. The mod now streams the centre square of the game frame (top half of the 512×1024 stream) while the phone state is 13 (rear camera) or 14 (selfie), reports `"camera": true` / `"mode": "camera"` in `/api/status`, and stops sending phone touches. The Android app shows its own camera bar — **Photo**, **Selfie**, **Light**, **Gyro on/off**, **Exit** — and aims by phone gyro: rotation deltas go to `POST /api/look?dx=&dy=` and drive a uinput virtual mouse on the host (the title's camera look). `POST /api/camera?action=` handles `take`, `zoom_in`, `zoom_out`, `selfie`, `light`, `exit`.
+- **Phone camera viewfinder on the companion**: opening the Camera app or a selfie reply switches the game to its square viewfinder instead of drawing the phone screen. The mod now streams the centre square of the game frame (top half of the 512×1024 stream) while the phone state is 13 (rear camera) or 14 (selfie), reports `"camera": true` / `"mode": "camera"` in `/api/status`, and stops sending phone touches. The Android app shows its own camera bar — **Photo**, **Selfie**, **Light**, **Gyro on/off**, **Exit** — and aims by phone gyro: rotation deltas go to `POST /api/look?dx=&dy=` and are applied to the game’s horizontal and vertical look axes. `POST /api/camera?action=` handles `take`, `zoom_in`, `zoom_out`, `selfie`, `light`, `exit`.
 - **Back swipe fixed**: in touch mode a left-edge swipe is recognised again (sent as one `Esc`; on Android gesture navigation the system's own back gesture is used without double-firing), and the two-finger tap is measured from the second finger so it no longer depends on how the gesture starts.
 - **Gallery photo card**: the title's Gallery app draws its card with a blank grey placeholder even though the phone camera's `GA8…` photo records exist. The mod paints the newest photo over that box while the placeholder is on screen (both the in-game phone picture and the streamed frames).
 - New relay allow-list entries: `/api/look`, `/api/camera`. Re-run `install-relay.sh` (or copy `relay/ifruit-relay.py` to `~/.local/libexec/`) and restart `ifruit-companion.service` when updating the mod.
@@ -342,7 +342,7 @@ For a separately managed service, run the bundled installer script:
 
 Then pair the Android app to `http://<YOUR_TAILSCALE_OR_LAN_IP>:8768` using the `token` and `pin` from `companion.json`.
 
-> Security note: The app sends the token and PIN in headers. HTTP is unencrypted, and legacy query strings can also expose credentials in logs. Prefer binding the relay to a Tailscale IP or private interface and avoid `0.0.0.0` on untrusted networks. While the in-game phone camera is open and the title window is focused, pairing credentials can also drive the virtual `/dev/uinput` camera mouse (`look`, shutter, zoom).
+> Security note: The app sends the token and PIN in headers. HTTP is unencrypted, and legacy query strings can also expose credentials in logs. Prefer binding the relay to a Tailscale IP or private interface and avoid `0.0.0.0` on untrusted networks.
 
 ## Live Settings (**Pause → Settings → PengVIn → Mods**)
 

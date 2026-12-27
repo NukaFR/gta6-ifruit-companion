@@ -1,490 +1,130 @@
-//! The phone camera's extra controls for the companion app.
-//!
-//! The title's phone Camera app (and selfie prompts) switch the whole game view to a square
-//! viewfinder in the middle of the frame; the phone screen itself is not drawn then, so the
-//! mod streams the game frame's centre square instead (see [`compose_frame`]). Aiming is mouse
-//! look and the shutter is the left mouse button, so this module owns one uinput virtual mouse
-//! on the host: `/api/look` moves it, `/api/camera?action=take` clicks it and zoom turns its
-//! wheel. All uinput I/O runs on a single lazily-started worker thread and is gated on the
-//! title being ready, window-focused, and in camera mode. The other camera functions are
-//! keyboard keys the title already binds (injected through the mod's input queue).
-
-use std::fs::{File, OpenOptions};
-use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+//! PengVIn viewfinder composition and title-local camera input.
+//! Collect Android and browser deltas between game ticks. Only the game thread calls
+//! PAD::SET_CONTROL_VALUE_NEXT_FRAME. No desktop device is opened or driven.
 
 use crate::server::Bridge;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-/// Size of the viewfinder square in the streamed phone frame, and the frame's total size.
 pub const SIDE: usize = 512;
 const OUT_W: usize = 512;
 const OUT_H: usize = 1024;
+const LOOK_LR: u64 = 0xa987_235f; // INPUT_LOOK_LR
+const LOOK_UD: u64 = 0xd204_7988; // INPUT_LOOK_UD
+const MAX_AGE: Duration = Duration::from_millis(75);
 
-const UI_DEV_CREATE: u64 = 0x5501;
-const UI_SET_EVBIT: u64 = 0x4004_5564;
-const UI_SET_KEYBIT: u64 = 0x4004_5565;
-const UI_SET_RELBIT: u64 = 0x4004_5566;
-const EV_SYN: u16 = 0;
-const EV_KEY: u16 = 1;
-const EV_REL: u16 = 2;
-const REL_X: u16 = 0;
-const REL_Y: u16 = 1;
-const REL_WHEEL: u16 = 8;
-const BTN_LEFT: u16 = 0x110;
-
-const AVAIL_UNKNOWN: u8 = 0;
-const AVAIL_READY: u8 = 1;
-const AVAIL_UNAVAILABLE: u8 = 2;
-
-const CLICK_HOLD: Duration = Duration::from_millis(70);
-
-unsafe extern "C" {
-    fn ioctl(fd: i32, request: u64, arg: u64) -> i32;
+#[derive(Default)]
+struct Motion {
+    delta: [f32; 2],
+    last_input: Option<Instant>,
+    last_tick: Option<Instant>,
+    viewer_required: bool,
 }
 
-#[repr(C)]
-struct UInputUserDev {
-    name: [u8; 80],
-    id_bustype: u16,
-    id_vendor: u16,
-    id_product: u16,
-    id_version: u16,
-    ff_effects_max: u32,
-    absmax: [u32; 64],
-    absmin: [u32; 64],
-    absfuzz: [u32; 64],
-    absflat: [u32; 64],
-}
+impl Motion {
+    fn add(&mut self, dx: f32, dy: f32, viewer: bool, now: Instant) {
+        if !dx.is_finite() || !dy.is_finite() {
+            return;
+        }
+        if self
+            .last_input
+            .is_some_and(|at| now.saturating_duration_since(at) >= MAX_AGE)
+        {
+            *self = Self::default();
+        }
+        self.last_input = Some(now);
+        self.viewer_required |= viewer;
+        for (v, d) in self.delta.iter_mut().zip([dx, dy]) {
+            *v = (*v + d).clamp(-4000., 4000.);
+        }
+    }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct InputEvent {
-    sec: i64,
-    usec: i64,
-    kind: u16,
-    code: u16,
-    value: i32,
-}
-
-struct Mouse {
-    file: File,
-}
-
-impl Mouse {
-    fn open() -> Option<Self> {
-        let file = OpenOptions::new().write(true).open("/dev/uinput").ok()?;
-        let fd = file.as_raw_fd();
-        // SAFETY: plain ioctls on the uinput control node, with the numbers the kernel ABI fixes.
-        unsafe {
-            if ioctl(fd, UI_SET_EVBIT, u64::from(EV_KEY)) != 0
-                || ioctl(fd, UI_SET_EVBIT, u64::from(EV_REL)) != 0
-                || ioctl(fd, UI_SET_RELBIT, u64::from(REL_X)) != 0
-                || ioctl(fd, UI_SET_RELBIT, u64::from(REL_Y)) != 0
-                || ioctl(fd, UI_SET_RELBIT, u64::from(REL_WHEEL)) != 0
-                || ioctl(fd, UI_SET_KEYBIT, u64::from(BTN_LEFT)) != 0
-            {
-                return None;
+    fn sample(&mut self, now: Instant, viewer: bool) -> [f32; 2] {
+        if self.viewer_required && !viewer
+            || self
+                .last_input
+                .is_none_or(|at| now.saturating_duration_since(at) >= MAX_AGE)
+        {
+            *self = Self::default();
+            return [0.; 2];
+        }
+        // Integrate counts over time rather than repeating the last packet.
+        // Keep at most a few frames of travel, even after a large swipe.
+        let dt = self.last_tick.replace(now).map_or(1. / 60., |t| {
+            now.saturating_duration_since(t)
+                .as_secs_f32()
+                .clamp(0.004, 0.05)
+        });
+        let limit = dt * 1050.;
+        let mut axes = [0.; 2];
+        for (axis, delta) in axes.iter_mut().zip(&mut self.delta) {
+            if delta.abs() < 0.25 {
+                *delta = 0.;
+                continue;
             }
+            let step = delta.clamp(-limit, limit);
+            *delta = (*delta - step).clamp(-32., 32.);
+            // The title ignores small stick deflections. Keep a true neutral
+            // position at rest and cross its dead zone only for actual motion.
+            *axis = 0.22 * step.signum() + 0.78 * step / limit;
         }
-        let mut dev = UInputUserDev {
-            name: [0; 80],
-            id_bustype: 0x03,
-            id_vendor: 0x1234,
-            id_product: 0x5678,
-            id_version: 1,
-            ff_effects_max: 0,
-            absmax: [0; 64],
-            absmin: [0; 64],
-            absfuzz: [0; 64],
-            absflat: [0; 64],
-        };
-        let name = b"iFruit Companion Camera";
-        dev.name[..name.len()].copy_from_slice(name);
-        // SAFETY: `dev` is a plain C struct of the size uinput expects (1116 bytes).
-        let bytes = unsafe {
-            std::slice::from_raw_parts(
-                (&dev as *const UInputUserDev).cast::<u8>(),
-                std::mem::size_of::<UInputUserDev>(),
-            )
-        };
-        use std::io::Write as _;
-        let mut w = &file;
-        w.write_all(bytes).ok()?;
-        // SAFETY: `UI_DEV_CREATE` takes no argument.
-        let created = unsafe { ioctl(fd, UI_DEV_CREATE, 0) } == 0;
-        if !created {
-            return None;
-        }
-        // The kernel registers the device a moment after; early writes are dropped.
-        thread::sleep(Duration::from_millis(350));
-        Some(Self { file })
-    }
-
-    fn emit(&mut self, kind: u16, code: u16, value: i32) {
-        let ev = InputEvent {
-            sec: 0,
-            usec: 0,
-            kind,
-            code,
-            value,
-        };
-        // SAFETY: reading `ev`'s own bytes for the write.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(
-                (&ev as *const InputEvent).cast::<u8>(),
-                std::mem::size_of::<InputEvent>(),
-            )
-        };
-        use std::io::Write as _;
-        let mut w = &self.file;
-        let _ = w.write_all(bytes);
-    }
-
-    fn syn(&mut self) {
-        self.emit(EV_SYN, 0, 0);
-    }
-
-    fn rel(&mut self, dx: i32, dy: i32) {
-        if dx != 0 {
-            self.emit(EV_REL, REL_X, dx);
-        }
-        if dy != 0 {
-            self.emit(EV_REL, REL_Y, dy);
-        }
-        if dx != 0 || dy != 0 {
-            self.syn();
-        }
-    }
-
-    fn button(&mut self, down: bool) {
-        self.emit(EV_KEY, BTN_LEFT, i32::from(down));
-        self.syn();
-    }
-
-    fn wheel(&mut self, notches: i32) {
-        self.emit(EV_REL, REL_WHEEL, notches);
-        self.syn();
+        axes
     }
 }
 
 #[derive(Default)]
-struct MouseQueue {
-    dx: f32,
-    dy: f32,
-    rest_x: f32,
-    rest_y: f32,
-    wheel: i32,
-    click_pending: bool,
-    shutter_held: bool,
-    viewer_required: bool,
-    prewarm: bool,
-    stopping: bool,
-}
-
-impl MouseQueue {
-    fn clear_events(&mut self) {
-        self.dx = 0.0;
-        self.dy = 0.0;
-        self.rest_x = 0.0;
-        self.rest_y = 0.0;
-        self.wheel = 0;
-        self.click_pending = false;
-        self.viewer_required = false;
-    }
-
-    fn has_work(&self) -> bool {
-        self.stopping
-            || self.prewarm
-            || self.dx != 0.0
-            || self.dy != 0.0
-            || self.wheel != 0
-            || self.click_pending
-    }
-}
-
-struct WorkerState {
-    queue: Mutex<MouseQueue>,
-    notify: Condvar,
-    available: AtomicU8,
-    // Covers work taken out of the queue while uinput was registering.
-    generation: AtomicU64,
-}
-
-/// Owns a single lazily-started worker thread driving `/dev/uinput` for camera aiming,
-/// shutter clicks, and zoom. Never sleeps or spawns unbounded threads on HTTP calls.
 pub struct Controller {
-    state: Arc<WorkerState>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    native: std::sync::OnceLock<u64>,
+    motion: Mutex<Motion>,
 }
-
-impl Default for Controller {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Controller {
     pub fn new() -> Self {
-        Self {
-            state: Arc::new(WorkerState {
-                queue: Mutex::new(MouseQueue::default()),
-                notify: Condvar::new(),
-                available: AtomicU8::new(AVAIL_UNKNOWN),
-                generation: AtomicU64::new(0),
-            }),
-            worker: Mutex::new(None),
+        Self::default()
+    }
+    pub fn bind(&self, id: u64) {
+        let _ = self.native.set(id);
+    }
+    pub fn clear_pending(&self) {
+        *self.motion.lock().unwrap_or_else(|e| e.into_inner()) = Motion::default();
+    }
+    pub fn look(&self, bridge: &Bridge, dx: f32, dy: f32) -> Result<(), &'static str> {
+        if self.native.get().is_none() {
+            return Err("camera_input_unavailable");
         }
-    }
-
-    pub fn is_unavailable(&self) -> bool {
-        self.state.available.load(Ordering::Relaxed) == AVAIL_UNAVAILABLE
-    }
-
-    #[cfg(test)]
-    pub(crate) fn generation_for_test(&self) -> u64 {
-        self.state.generation.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    pub fn set_unavailable_for_test(&self) {
-        self.state
-            .available
-            .store(AVAIL_UNAVAILABLE, Ordering::Relaxed);
-    }
-
-    fn ensure_worker(&self, bridge: &Arc<Bridge>) -> Result<(), &'static str> {
-        if self.is_unavailable() {
-            return Err("uinput_unavailable");
-        }
-        let mut worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
-        if worker.is_none() {
-            let state = Arc::clone(&self.state);
-            let weak = Arc::downgrade(bridge);
-            let handle = thread::Builder::new()
-                .name("ifruit-uinput".into())
-                .spawn(move || run_worker(state, weak))
-                .map_err(|_| {
-                    self.state
-                        .available
-                        .store(AVAIL_UNAVAILABLE, Ordering::Relaxed);
-                    "uinput_unavailable"
-                })?;
-            *worker = Some(handle);
-        }
+        self.motion.lock().unwrap_or_else(|e| e.into_inner()).add(
+            dx,
+            dy,
+            bridge.has_viewer(),
+            Instant::now(),
+        );
         Ok(())
     }
-
-    /// Starts the worker and opens `/dev/uinput` asynchronously once camera mode opens.
-    pub fn prewarm(&self, bridge: &Arc<Bridge>) {
-        if self.state.available.load(Ordering::Relaxed) != AVAIL_UNKNOWN {
+    #[cfg(test)]
+    pub(crate) fn has_motion(&self) -> bool {
+        self.motion.lock().unwrap().last_input.is_some()
+    }
+    pub fn tick(&self, host: pengvin_mod::Host, bridge: &Bridge) {
+        let Some(&native) = self.native.get() else {
+            return;
+        };
+        if bridge.camera_mouse_allowed().is_err() {
+            self.clear_pending();
             return;
         }
-        if self.ensure_worker(bridge).is_ok() {
-            let mut q = self.state.queue.lock().unwrap_or_else(|e| e.into_inner());
-            if !q.stopping {
-                q.prewarm = true;
-                self.state.notify.notify_one();
-            }
-        }
-    }
-
-    /// Discards queued mouse motion, wheel notches, and pending shutter clicks.
-    pub fn clear_pending(&self) {
-        let mut q = self.state.queue.lock().unwrap_or_else(|e| e.into_inner());
-        self.state.generation.fetch_add(1, Ordering::Release);
-        q.clear_events();
-        q.prewarm = false;
-        if q.shutter_held {
-            self.state.notify.notify_one();
-        }
-    }
-
-    fn event_queue(
-        &self,
-        bridge: &Arc<Bridge>,
-    ) -> Result<std::sync::MutexGuard<'_, MouseQueue>, &'static str> {
-        self.ensure_worker(bridge)?;
-        let mut q = self.state.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if q.stopping {
-            return Err("uinput_unavailable");
-        }
-        // The caller holds commands through admission, so a scoped request
-        // always has a viewer here. Keep legacy standalone controls working.
-        q.viewer_required |= bridge.has_viewer();
-        Ok(q)
-    }
-
-    /// Moves the camera-look mouse by `dx`, `dy` counts while camera mode and focus hold.
-    pub fn look(&self, bridge: &Arc<Bridge>, dx: f32, dy: f32) -> Result<(), &'static str> {
-        bridge.camera_mouse_allowed()?;
-        if !dx.is_finite() || !dy.is_finite() {
-            return Ok(());
-        }
-        let mut q = self.event_queue(bridge)?;
-        q.dx = (q.dx + dx).clamp(-8000.0, 8000.0);
-        q.dy = (q.dy + dy).clamp(-8000.0, 8000.0);
-        self.state.notify.notify_one();
-        Ok(())
-    }
-
-    /// Queues a left-mouse shutter click while camera mode and focus hold.
-    pub fn click(&self, bridge: &Arc<Bridge>) -> Result<(), &'static str> {
-        bridge.camera_mouse_allowed()?;
-        let mut q = self.event_queue(bridge)?;
-        q.click_pending = true;
-        self.state.notify.notify_one();
-        Ok(())
-    }
-
-    /// Queues mouse wheel notches (zoom) while camera mode and focus hold.
-    pub fn wheel(&self, bridge: &Arc<Bridge>, notches: i32) -> Result<(), &'static str> {
-        bridge.camera_mouse_allowed()?;
-        if notches == 0 {
-            return Ok(());
-        }
-        let mut q = self.event_queue(bridge)?;
-        q.wheel = (q.wheel + notches).clamp(-10, 10);
-        self.state.notify.notify_one();
-        Ok(())
-    }
-
-    /// Stops the worker thread cleanly and drops any queued events.
-    pub fn shutdown(&self) {
-        let mut q = self.state.queue.lock().unwrap_or_else(|e| e.into_inner());
-        self.state.generation.fetch_add(1, Ordering::Release);
-        q.clear_events();
-        q.prewarm = false;
-        q.stopping = true;
-        self.state.notify.notify_all();
-        drop(q);
-        if let Some(handle) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-fn can_emit_now(
-    state: &WorkerState,
-    bridge: &Weak<Bridge>,
-    generation: u64,
-    viewer_required: bool,
-) -> bool {
-    let Some(bridge) = bridge.upgrade() else {
-        return false;
-    };
-    bridge.camera_mouse_allowed().is_ok()
-        && (!viewer_required || bridge.has_viewer())
-        && state.generation.load(Ordering::Acquire) == generation
-}
-
-fn open_or_mark_unavailable(state: &WorkerState, mouse: &mut Option<Mouse>) -> bool {
-    if mouse.is_some() {
-        return true;
-    }
-    match Mouse::open() {
-        Some(dev) => {
-            *mouse = Some(dev);
-            state.available.store(AVAIL_READY, Ordering::Relaxed);
-            true
-        }
-        None => {
-            if state.available.swap(AVAIL_UNAVAILABLE, Ordering::Relaxed) != AVAIL_UNAVAILABLE
-                && let Some(host) = crate::host_handle()
-            {
-                host.log(
-                    pengvin_mod::LogLevel::Warn,
-                    "iFruit Companion: camera mouse unavailable (/dev/uinput could not be opened)",
-                );
-            }
-            false
-        }
-    }
-}
-
-fn run_worker(state: Arc<WorkerState>, bridge: Weak<Bridge>) {
-    let mut mouse: Option<Mouse> = None;
-    loop {
-        let (dx, dy, wheel, click, prewarm, generation, viewer_required) = {
-            let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
-            while !q.has_work() {
-                q = state.notify.wait(q).unwrap_or_else(|e| e.into_inner());
-            }
-            if q.stopping {
-                q.clear_events();
-                break;
-            }
-            let generation = state.generation.load(Ordering::Acquire);
-            let prewarm = std::mem::take(&mut q.prewarm);
-            let viewer_required = std::mem::take(&mut q.viewer_required);
-            if !can_emit_now(&state, &bridge, generation, viewer_required) {
-                q.clear_events();
-                continue;
-            } else {
-                q.rest_x += std::mem::take(&mut q.dx);
-                q.rest_y += std::mem::take(&mut q.dy);
-                let sx = q.rest_x.trunc();
-                let sy = q.rest_y.trunc();
-                q.rest_x -= sx;
-                q.rest_y -= sy;
-                let wheel = std::mem::take(&mut q.wheel);
-                let click = std::mem::take(&mut q.click_pending);
-                (sx, sy, wheel, click, prewarm, generation, viewer_required)
-            }
-        };
-        let has_event = dx != 0.0 || dy != 0.0 || wheel != 0 || click;
-        let current = || can_emit_now(&state, &bridge, generation, viewer_required);
-        if !(prewarm || has_event) || !current() {
-            continue;
-        }
-        if !open_or_mark_unavailable(&state, &mut mouse) {
-            state
-                .queue
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear_events();
-            continue;
-        }
-        // Check this batch again after the 350 ms registration sleep. Never
-        // drop the next batch, which might belong to a newly opened camera.
-        let Some(dev) = mouse.as_mut() else {
-            continue;
-        };
-        // Serialize the final generation check and short writes with a
-        // transition. Device registration above never holds this lock.
-        let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let (sx, sy) = (dx as i32, dy as i32);
-        if (sx != 0 || sy != 0) && current() {
-            dev.rel(sx, sy);
-        }
-        if wheel != 0 && current() {
-            dev.wheel(wheel);
-        }
-        if click && current() {
-            dev.button(true);
-            q.shutter_held = true;
-            let deadline = Instant::now() + CLICK_HOLD;
-            while !q.stopping && state.generation.load(Ordering::Acquire) == generation {
-                let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                    break;
+        let axes = self
+            .motion
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sample(Instant::now(), bridge.has_viewer());
+        for (control, value) in [LOOK_LR, LOOK_UD].into_iter().zip(axes) {
+            if value != 0. {
+                // SAFETY: resolved PAD::SET_CONTROL_VALUE_NEXT_FRAME on the title
+                // thread. Arguments are the player pad, action hash and f32 bits.
+                let _ = unsafe {
+                    host.natives()
+                        .call::<1>(native, &[0, control, u64::from(value.to_bits())])
                 };
-                if left.is_zero() {
-                    break;
-                }
-                let (guard, timeout) = state
-                    .notify
-                    .wait_timeout(q, left)
-                    .unwrap_or_else(|e| e.into_inner());
-                q = guard;
-                if timeout.timed_out() {
-                    break;
-                }
             }
-            // Always release BTN_LEFT even on focus loss or shutdown so it cannot stick.
-            dev.button(false);
-            q.shutter_held = false;
         }
     }
 }
@@ -548,68 +188,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unavailable_controller_rejects_and_clear_pending_drops_queued_events() {
-        let ctrl = Controller::new();
-        {
-            let mut q = ctrl.state.queue.lock().unwrap();
-            q.dx = 12.5;
-            q.dy = -4.2;
-            q.rest_x = 0.5;
-            q.rest_y = 0.25;
-            q.wheel = 3;
-            q.click_pending = true;
-            q.prewarm = true;
-        }
-        ctrl.clear_pending();
-        {
-            let q = ctrl.state.queue.lock().unwrap();
-            assert_eq!(q.dx, 0.0);
-            assert_eq!(q.dy, 0.0);
-            assert_eq!(q.rest_x, 0.0);
-            assert_eq!(q.rest_y, 0.0);
-            assert_eq!(q.wheel, 0);
-            assert!(!q.click_pending);
-            assert!(!q.prewarm);
-        }
-
-        let bridge = Arc::new(Bridge::new(crate::server::Config::test_config()));
-        bridge.ready.store(true, Ordering::Relaxed);
-        bridge.visible.store(true, Ordering::Relaxed);
-        bridge.window_focused.store(true, Ordering::Relaxed);
-        bridge.camera_active.store(true, Ordering::Relaxed);
-        ctrl.set_unavailable_for_test();
-        assert_eq!(ctrl.look(&bridge, 5.0, 5.0), Err("uinput_unavailable"));
-        assert_eq!(ctrl.click(&bridge), Err("uinput_unavailable"));
-        assert_eq!(ctrl.wheel(&bridge, 1), Err("uinput_unavailable"));
-        ctrl.shutdown();
+    fn motion_is_finite_bounded_and_expires_without_repeating() {
+        let mut m = Motion::default();
+        let now = Instant::now();
+        m.add(f32::NAN, 1., true, now);
+        m.add(0.06, -0.11, true, now);
+        assert_eq!(m.sample(now, true), [0.; 2]);
+        m.add(1., -3., true, now);
+        m.add(1., -1., true, now);
+        let [x, y] = m.sample(now + Duration::from_millis(16), true);
+        assert!(x > 0. && x < 1. && y < -x && y >= -1.);
+        assert_eq!(m.sample(now + Duration::from_millis(32), true), [0.; 2]);
+        m.add(4000., -4000., true, now);
+        assert_eq!(m.sample(now + Duration::from_millis(48), true), [1., -1.]);
+        assert_eq!(m.sample(now + MAX_AGE, true), [0.; 2]);
     }
 
     #[test]
-    fn in_flight_mouse_events_expire_even_after_the_camera_recovers() {
-        let bridge = Arc::new(Bridge::new(crate::server::Config::test_config()));
-        let weak = Arc::downgrade(&bridge);
+    fn disconnect_and_camera_change_discard_pending_look() {
+        let bridge = Bridge::new(crate::server::Config::test_config());
         let latest = crate::LatestRgba::with_route(bridge.capture_route());
-        let state = &bridge.camera.state;
-        bridge.ready.store(true, Ordering::Relaxed);
-        bridge.visible.store(true, Ordering::Relaxed);
-        bridge.window_focused.store(true, Ordering::Relaxed);
+        let c = &bridge.camera;
+        assert_eq!(c.look(&bridge, 1., 1.), Err("camera_input_unavailable"));
+        c.bind(1);
         bridge.set_camera_mode(true, &latest);
-        let first = state.generation.load(Ordering::Acquire);
         let viewer = bridge.latest.subscribe();
-        assert!(can_emit_now(state, &weak, first, true));
+        c.look(&bridge, 10., 0.).unwrap();
         drop(viewer);
-        assert!(!can_emit_now(state, &weak, first, true));
-        assert!(can_emit_now(state, &weak, first, false));
+        let sample = || {
+            c.motion
+                .lock()
+                .unwrap()
+                .sample(Instant::now(), bridge.has_viewer())
+        };
+        assert_eq!(sample(), [0.; 2]);
         let _viewer = bridge.latest.subscribe();
+        c.look(&bridge, 10., 0.).unwrap();
         bridge.set_camera_mode(false, &latest);
         bridge.set_camera_mode(true, &latest);
-        assert!(!can_emit_now(state, &weak, first, true));
-        let second = state.generation.load(Ordering::Acquire);
-        assert!(can_emit_now(state, &weak, second, true));
-        bridge.camera.clear_pending();
-        assert!(!can_emit_now(state, &weak, second, true));
+        assert_eq!(sample(), [0.; 2]);
+        c.look(&bridge, 10., 0.).unwrap();
+        assert!(sample()[0] > 0.);
     }
-
     #[test]
     fn compose_frame_scales_top_half_and_fills_dark_panel() {
         let mut out = vec![0xAAu8; OUT_W * OUT_H * 4];

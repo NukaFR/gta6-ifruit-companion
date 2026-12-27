@@ -2,6 +2,21 @@
 mod tests {
     use super::*;
     #[test]
+    fn whatup_emoji_matches_the_game_in_latest_and_batched_texts() {
+        let h = Handset::default();
+        let text = "Café ~BLIP_EMOJI_SILLY~ ~BLIP_EMOJI_SILLY~ 🙂";
+        h.update(
+            Instant::now(),
+            None,
+            vec![("A".into(), "first".into()), ("B".into(), text.into())],
+            None,
+        );
+        let mut v = json!({});
+        h.write(&mut v);
+        assert_eq!(v["game_message"]["body"], "Café 🙃 🙃 🙂");
+        assert_eq!(v["game_messages"][1], v["game_message"]);
+    }
+    #[test]
     fn native_texts_survive_coalescing_and_expire_independently() {
         let h = Handset::default();
         let now = Instant::now();
@@ -200,6 +215,9 @@ impl Handset {
         let expired = s.messages.front().is_some_and(|(t, _)| now >= *t);
         s.messages.retain(|(t, _)| now < *t);
         for (name, body) in messages {
+            // WhatUp renders this inline blip as an upside-down smile.
+            // Convert after row deduplication so identity stays unchanged.
+            let body = body.replace("~BLIP_EMOJI_SILLY~", "🙃");
             s.message_id = (s.message_id % 0x7fffffff) + 1;
             let id = s.message_id;
             if s.messages.len() == 8 {

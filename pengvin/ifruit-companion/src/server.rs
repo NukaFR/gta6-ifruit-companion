@@ -1726,7 +1726,7 @@ impl Drop for ViewerStream {
             }
             if bridge.camera_active.load(Ordering::Acquire) {
                 // The native phone watcher is absent in camera mode. Invalidate
-                // the picture and any shutter still waiting for uinput here.
+                // the picture and any pending viewfinder input here.
                 pending.queue.retain(|c| !c.is_button());
                 #[cfg(unix)]
                 {
@@ -2023,6 +2023,14 @@ fn camera_error(reason: &'static str) -> CommandError {
 
 fn parse_camera_key_action(action: &str, vk: Option<u32>) -> Option<u8> {
     match action {
+        // PengVIn maps F13 to the in-game left click. Queue it just like
+        // the other keys so ending the camera route discards stale presses.
+        #[cfg(unix)]
+        "take" => Some(0x7c),
+        #[cfg(unix)]
+        "zoom_in" => Some(0x26),
+        #[cfg(unix)]
+        "zoom_out" => Some(0x28),
         "selfie" => Some(0x43u8),
         "light" => Some(0x51),
         "exit" | "back" => Some(0x1B),
@@ -2037,7 +2045,7 @@ fn parse_camera_key_action(action: &str, vk: Option<u32>) -> Option<u8> {
     }
 }
 
-/// Gyro aiming: moves the host's camera-look mouse by `dx`,`dy` counts.
+/// Gyro aiming: sends camera motion to the title in `dx`,`dy` counts.
 async fn look(
     State(bridge): State<Arc<Bridge>>,
     headers: HeaderMap,
@@ -2121,17 +2129,10 @@ pub(crate) fn apply_camera_action(
     vk: Option<u32>,
     route_id: Option<u32>,
 ) -> CommandResult {
+    #[cfg(windows)]
     if matches!(action, "take" | "zoom_in" | "zoom_out") {
-        // Vodka uses the input queue for the shutter and zoom, so pass the
-        // already-locked queue rather than acquiring the same mutex twice.
-        #[cfg(windows)]
         let mut pending = bridge.camera_request(route_id)?;
-        #[cfg(windows)]
         let target = &mut *pending;
-        #[cfg(unix)]
-        let _pending = bridge.camera_request(route_id)?;
-        #[cfg(unix)]
-        let target = bridge;
         match action {
             "take" => bridge.camera.click(target),
             "zoom_in" => bridge.camera.wheel(target, 1),
@@ -5112,7 +5113,6 @@ mod tests {
         let bridge = native_phone();
         let latest = crate::LatestRgba::with_route(bridge.capture_route());
         let _viewer = bridge.latest.subscribe();
-        bridge.camera.set_unavailable_for_test();
         let request = |action: &str, route: Option<u32>| {
             let bridge = Arc::clone(&bridge);
             let query = Query(
@@ -5166,15 +5166,15 @@ mod tests {
                 "{action}"
             );
         }
-        // Current camera requests reached the mock unavailable mouse, stale ones did not.
-        assert_eq!(
-            request("look", Some(second)).await,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        assert_eq!(
-            request("take", Some(second)).await,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
+        bridge.camera.bind(1);
+        assert_eq!(request("look", Some(second)).await, StatusCode::OK);
+        for (action, key) in [("take", 0x7c), ("zoom_in", 0x26), ("zoom_out", 0x28)] {
+            assert_eq!(request(action, Some(second)).await, StatusCode::OK);
+            assert_eq!(
+                bridge.pop_command(),
+                Some(Control::Button(key, Duration::from_millis(55)))
+            );
+        }
         assert!(bridge.pop_command().is_none());
         bridge.switch_route(Route::Protected);
         assert_eq!(request("exit", None).await, StatusCode::CONFLICT);
@@ -5186,7 +5186,6 @@ mod tests {
     fn camera_scoped_requests_require_a_live_viewer_even_with_a_cached_picture() {
         let bridge = native_phone();
         let latest = crate::LatestRgba::with_route(bridge.capture_route());
-        bridge.camera.set_unavailable_for_test();
         bridge.set_camera_mode(true, &latest);
         let route = bridge.status_snapshot().route_id;
         let receiver = bridge.latest.subscribe();
@@ -5214,7 +5213,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn camera_final_viewer_drop_invalidates_keys_picture_and_in_flight_mouse_batch() {
+    async fn camera_final_viewer_drop_invalidates_keys_picture_and_pending_look() {
         let bridge = native_phone();
         let latest = crate::LatestRgba::with_route(bridge.capture_route());
         let connect = || {
@@ -5230,14 +5229,15 @@ mod tests {
         let first = connect().await;
         let last = connect().await;
         let route = bridge.status_snapshot().route_id;
-        let generation = bridge.camera.generation_for_test();
+        bridge.camera.bind(1);
         assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
         drop(first);
         assert!(apply_camera_action(&bridge, "exit", None, Some(route)).is_ok());
-        assert_eq!(bridge.camera.generation_for_test(), generation);
+        apply_look(&bridge, 12., 0., Some(route)).unwrap();
+        assert!(bridge.camera.has_motion());
         drop(last);
         let _new = connect().await;
-        assert_ne!(bridge.camera.generation_for_test(), generation);
+        assert!(!bridge.camera.has_motion());
         assert!(bridge.pop_command().is_none());
         assert_eq!(bridge.picture_current(route), None);
         let fresh = bridge.status_snapshot().route_id;
@@ -5937,7 +5937,6 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn camera_mouse_endpoints_require_ready_focus_and_camera_mode() {
         let (bridge, _) = paired();
-        bridge.camera.set_unavailable_for_test();
         let look_q = |b: &Bridge| {
             Query(
                 serde_json::from_value(json!({
@@ -6029,7 +6028,7 @@ mod tests {
             );
         }
 
-        // Ready + focused + camera active, but uinput unavailable -> 503
+        // Missing aiming native leaves the other camera actions usable.
         bridge.camera_active.store(true, Ordering::Relaxed);
         assert_eq!(bridge.camera_mouse_allowed(), Ok(()));
         assert_eq!(
@@ -6051,11 +6050,10 @@ mod tests {
                 )
                 .await
                 .status(),
-                StatusCode::SERVICE_UNAVAILABLE,
+                StatusCode::OK,
                 "{action}"
             );
         }
-        bridge.camera.shutdown();
     }
 
     #[tokio::test(flavor = "current_thread")]

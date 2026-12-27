@@ -1454,14 +1454,9 @@ mod tests {
         expect(r#"{"t":"input","btn":"B"}"#, "input", "unfocused");
         expect(r#"{"t":"camera","action":"take"}"#, "camera", "unfocused");
         bridge.window_focused.store(true, Ordering::Relaxed);
-        bridge.camera.set_unavailable_for_test();
         bridge.camera_active.store(true, Ordering::Relaxed);
         bridge.visible.store(true, Ordering::Relaxed);
-        expect(
-            r#"{"t":"camera","action":"take"}"#,
-            "camera",
-            "uinput_unavailable",
-        );
+        expect(r#"{"t":"camera","action":"take"}"#, "camera", "unfocused");
         assert!(handle_command(&bridge, &touch, r#"{"t":"look","dx":1,"dy":2}"#).is_none());
         let mut pending = bridge.commands.lock().unwrap();
         pending.ready = true;
@@ -1486,7 +1481,6 @@ mod tests {
         bridge.ready.store(true, Ordering::Relaxed);
         bridge.visible.store(true, Ordering::Relaxed);
         bridge.commands.lock().unwrap().ready = true;
-        bridge.camera.set_unavailable_for_test();
         let latest = crate::LatestRgba::with_route(bridge.capture_route());
         let _viewer = bridge.latest.subscribe();
         let touch = server::TouchSession::new(&bridge);

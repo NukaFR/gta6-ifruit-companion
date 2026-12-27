@@ -84,3 +84,19 @@ The paired Fold7 connection also received a WhatUp message from Lucia and a driv
 ## Release build after the Fold7 test
 
 Setup now shows whether Android allows full-screen calls and warns that the phone can ring without waking when access is off. On Android 16 the signed package showed the warning with access denied and refreshed it when returning with access granted. Three locked calls woke the emulator, including two with the unread message present. With the virtual gyroscope the 8 Hz movement fell from 644.4 to 196.8 counts. Both deliberate pans stayed within 1% of the expected travel. The REDMAGIC installation matched this signed package byte for byte. The game-selected Fold7 wake test above used the temporary diagnostic update.
+
+## Both phones on the signed release
+
+Both daily installations matched the signed APK (SHA-256 prefix `fd79661d`). The Fold7’s full-screen app-op was denied on the first check after the Taildrop update, even though the package permission was granted. Setup correctly warned that the phone could ring without waking. With access enabled in Android settings, Setup reported it on. Reinstalling that same APK with ADB kept it enabled. This does not establish the cause of the earlier change. The REDMAGIC used its existing pairing with background alerts enabled in Setup.
+
+A fresh PengVIn session loaded a private save with no call fixture. Both phones started asleep and reported a focused incoming activity over the keyguard during Lucia’s story call. Each fetched game ringtone 2 and her contact picture. The same notification updated to her name and portrait. Both screens were captured while locked. The call expired, both notifications cleared and both listeners stayed connected.
+
+A second save produced ↑ 954 m on both locked phones. Turning changed both notifications to ↗ 920 m. A WhatUp reply arrived on both while navigation was still active. Exiting the truck cleared directions and left the message in place. One message exposed the game’s raw `~BLIP_EMOJI_SILLY~` marker. Its in-game bubble showed 🙃. The conversion now happens after message identification and before publishing the notification body.
+
+After the text correction, the repackaged plugin delivered a new, game-selected reply to both locked phones. That reply had no emoji. A separate replay passed the earlier raw message through the updated Rust formatter. Both locked notifications displayed the expected upside-down face. The Android package was unchanged across these tests.
+
+## Camera input stays inside PengVIn
+
+The first physical motion check exposed a problem the emulator could not detect. In a nested game session the Linux virtual mouse moved the desktop pointer. A gamepad callback also failed to move the view when no pad was connected. PengVIn now submits the two native look controls on the game thread, drops stale motion and sends shutter and zoom through the title’s key queue. The plugin no longer creates a virtual mouse. Vodka retains its existing gamepad path.
+
+Both physical phones sent gyro movement to the new implementation. The owner confirmed the viewfinder moved on both and the pointer stayed put. Checks also covered swipe aiming, zoom from 1× to 2× and back, a gallery count change from five to six, selfie mode and exit. The handheld test is qualitative. The numerical stabilization comparison above used a virtual gyro.

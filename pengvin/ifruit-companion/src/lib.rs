@@ -878,6 +878,14 @@ impl NativeMod for Companion {
         let clear_timecycle_modifier = natives.resolve("GRAPHICS::CLEAR_TIMECYCLE_MODIFIER");
 
         let bridge = Arc::new(Bridge::with_config_path(config, config_path.clone()));
+        if let Some(id) = natives.resolve("PAD::SET_CONTROL_VALUE_NEXT_FRAME") {
+            bridge.camera.bind(id);
+        } else {
+            host.log(
+                LogLevel::Warn,
+                "iFruit Companion: native camera aiming unavailable",
+            );
+        }
         let server = RunningServer::start(Arc::clone(&bridge))?;
         let latest = Arc::new(LatestRgba::with_route(bridge.capture_route()));
         let encoder = thread::Builder::new()
@@ -1599,7 +1607,7 @@ impl NativeMod for Companion {
         // Set the preference before the input queue can wake the phone.
         self.phone_view.update(self.host, &self.bridge);
         if camera_mode && focused {
-            self.bridge.camera.prewarm(&self.bridge);
+            self.bridge.camera.tick(self.host, &self.bridge);
         } else {
             self.bridge.camera.clear_pending();
         }
@@ -1776,7 +1784,7 @@ impl NativeMod for Companion {
         }
         self.bridge.update_phone_focus(false, false);
         self.bridge.camera_active.store(false, Ordering::Relaxed);
-        self.bridge.camera.shutdown();
+        self.bridge.camera.clear_pending();
         phone_touch::disarm();
         self.bridge.stopping.store(true, Ordering::Relaxed);
         self.phone_view.update(self.host, &self.bridge);
