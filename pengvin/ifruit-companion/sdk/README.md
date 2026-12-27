@@ -116,6 +116,7 @@ Use the new folder as the only copy of Real Garages VI in a separate profile wit
 
 - Open **Apps** and tap **Sunshine**. Tap a visible button or card. If a card is cut off, the first tap scrolls it into view. Swipe or use the controls sheet to move the highlight.
 - Tap **Cancel** or use **Back** to leave a question. Tapping a positive confirmation only highlights it. Check the details and use **Select** in the controls sheet to approve. GPS and delivery also require Select. If the details change, review the action again.
+- On the 0.20.0 touch build, Sunshine [confirms navigation sounds](../VISE.md#confirming-a-navigation-sound) as soon as its worker handles the action. Tapping empty space stays silent.
 - Sunshine keeps polling the game. An identical status leaves the picture active. Each press needs a fresh picture before the next one, even after a missed tap. Physical controls retain their own input path and take priority.
 
 ## ViceNet

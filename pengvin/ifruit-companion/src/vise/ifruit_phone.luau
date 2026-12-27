@@ -43,6 +43,7 @@ function API.layout()
 end
 function API.bind(name, options)
     local tapSelect = type(options) == "table" and options.tap_select == true
+    local actionReceipts = type(options) == "table" and options.action_receipts == true
     local settleHomeBack = type(options) == "table" and options.settle_home_back == true
     local target, page, challenge, revision = -1, nil, 0, 0
     local inbox, seq, age, reply = {}, 0, 0, false
@@ -78,6 +79,7 @@ function API.bind(name, options)
                 swipe_rows = scrolling,
                 swipe_values = adjusting,
                 settle_home_back = settleHomeBack,
+                action_receipts = actionReceipts or nil,
             })
         end
     end
@@ -154,6 +156,21 @@ function API.bind(name, options)
         end
         return nil
     end
+    -- Opt-in menus confirm the exact hit after dispatch, before rendering.
+    -- Keep the original identity even if a worker answers on a later tick.
+    local function confirmation(action)
+        local receipt = table.freeze({
+            app=name, target=target, challenge=challenge, revision=revision, action_seq=action.seq,
+        })
+        local sent = false
+        local function confirm()
+            if sent or target ~= receipt.target or challenge ~= receipt.challenge
+                or revision ~= receipt.revision then return end
+            sent = true
+            pcall(vise.events.emit, "ifruit:page_v1", receipt)
+        end
+        return confirm, receipt
+    end
     -- Merge one press only at the owning menu's dispatch point. Closing
     -- revokes the host queue and any held gesture as well as our inbox.
     local function step(rt, drawn, current, blocked, allowed, hit)
@@ -187,7 +204,10 @@ function API.bind(name, options)
             if type(action.held_ms) == "number" and action.held_ms >= 800
                 and action.held_ms <= 30000 then held = action.held_ms end
         end
-        if buttons[kind] and allowed[kind] == true then return kind, item, held end
+        if buttons[kind] and allowed[kind] == true then
+            if actionReceipts then return kind, item, held, confirmation(action) end
+            return kind, item, held
+        end
         return nil
     end
     return { poll = poll, close = close, step = step, needs_paint = needs_paint,

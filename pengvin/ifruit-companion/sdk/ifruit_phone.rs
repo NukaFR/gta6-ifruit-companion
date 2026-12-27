@@ -33,6 +33,28 @@ impl Provider {
         Self(OnceLock::new())
     }
 
+    /// A VISE app can forward its receipt to a worker. Confirm the hit
+    /// before painting, without waiting for the next script tick. Command
+    /// 4 packs the four integers into the existing Linux x86-64 ABI.
+    pub fn confirm_action(
+        &'static self,
+        target: i32,
+        challenge: u32,
+        revision: u32,
+        seq: u32,
+    ) -> bool {
+        if target < 0 || challenge == 0 || revision == 0 || seq == 0 {
+            return false;
+        }
+        let Some(exchange) = self.0.get_or_init(find_receiver) else {
+            return false;
+        };
+        let id = (target as u64) << 32 | u64::from(challenge);
+        let action = u64::from(revision) << 32 | u64::from(seq);
+        // SAFETY: command 4 passes no memory. Older receivers return zero.
+        unsafe { exchange(id as usize, action, std::ptr::null(), 0, 4) == 1 }
+    }
+
     /// Call every frame while displaying your own 512 x 1024 RGBA8 phone page.
     /// Use a strictly increasing nonzero revision on every change of image, controls or owner.
     pub fn show(&'static self, revision: u64, rgba: &[u8]) {

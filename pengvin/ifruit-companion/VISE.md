@@ -44,6 +44,22 @@ For menus that share the game’s sprite limit, `phone.recent_probe and phone.re
 
 Only actions marked `true` in `allowed` can reach your menu. Omit `hit` to support just swipes and buttons. A hit test returns an allowed action and optionally an item ID. Leave gaps and disabled rows without a return value. Use the ID to select the visible row through the same validation and confirmation flow as a physical selection. Keep these controls local to the menu and leave shared keyboard and gamepad handlers unchanged.
 
+## Confirming a navigation sound
+
+If your menu redraws on a timer or handles input on a worker, pass `{action_receipts = true}` to `bind`. This turns off clicks inferred from page changes. For ordinary presses, `step` returns an optional fourth value, a function that confirms the action. Call it once when the menu accepts the hit, before publishing the next page or closing.
+
+```luau
+local kind, item, held, confirm = phone.step(target, drawnKey, currentKey, blocked, allowed, hit)
+if kind then
+    local handled = dispatch(kind, item, held)
+    if handled and confirm then confirm() end
+end
+```
+
+For a worker, keep the callback with its request and invoke it on the script thread when the matching result arrives. Skip it for a miss, a rejected request or a direction that did nothing. The companion picks the sound from the original input and ignores duplicates, replaced actions and receipts more than 250 ms after dispatch. Older hosts omit the callback. Multi-row scrolls still use `phone.scrolled()`.
+
+For a native worker running inside the same PengVIn process on Linux x86-64, `step` also returns a fifth value, a read-only receipt. Forward it with the action. After checking the original frame and hit, call `Provider::confirm_action(target, challenge, revision, action_seq)` from [the native SDK](sdk/ifruit_phone.rs) with the four numeric fields from that receipt. This avoids waiting for another script tick. If it returns false, the original script callback can still try to confirm the same action. The host accepts it at most once. The receipt grants no input or display access.
+
 ## Scrolling a list
 
 When Select follows the highlight, include the selected row and scroll position in the page key. This keeps a delayed Select from acting on a different choice. Include the current answer on confirmation screens too.

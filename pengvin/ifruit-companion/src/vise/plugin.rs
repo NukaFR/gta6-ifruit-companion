@@ -22,6 +22,7 @@ const RING: &str = "ifruit:ring_v1";
 enum Report {
     Page(super::Page),
     Scroll(super::session::ScrollReceipt),
+    Action(super::session::ActionReceipt),
     Overlay { overlay_busy: bool },
 }
 
@@ -66,6 +67,16 @@ unsafe extern "C" fn page(_: usize, _: Utf8, payload: Utf8) {
         if let Some(bridge) = RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
             match report {
                 Report::Page(page) => bridge.acknowledge_page(page),
+                Report::Action(receipt) => {
+                    let cue = bridge
+                        .handset
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .confirm_action(&receipt, std::time::Instant::now());
+                    if let Some(cue) = cue {
+                        bridge.phone_sound(cue);
+                    }
+                }
                 Report::Scroll(receipt) => {
                     let moved = bridge
                         .handset

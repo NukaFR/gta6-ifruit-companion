@@ -118,6 +118,9 @@ def build(catalog, archive, output):
         env = git_env()
         env["GIT_CEILING_DIRECTORIES"] = str(root.parent)
         patch_source(root, version, env)
+        if version == "0.20.0":
+            with (source / "src/ifruit_phone.rs").open("xb") as out:
+                out.write(regular(SDK / "ifruit_phone.rs").read_bytes())
         if any(p.is_symlink() for p in root.rglob("*")):
             raise ValueError("Refusing a symlink in the patched source")
         # RGVI_PREVIEW makes the tests write screenshots outside the build.

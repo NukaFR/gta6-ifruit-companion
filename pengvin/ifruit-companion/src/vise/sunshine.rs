@@ -19,23 +19,25 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         &mut s,
         "local function close(reason: string)",
         r#"local remote, direct, compatible = nil, nil, false
+local receipts, confirm, used
 local function handsetFrame(msg)
     if not open_app or msg.seq <= newest_seq then return end
     local touch = msg.ifruit == 1
+    local ack = touch and msg.ifruit_ack == 1
     -- Bind once per VM. A conflicting capability must never turn an
     -- intended positional tap into Select on the current highlight.
     if direct == nil then
-        direct = touch
+        direct, receipts = touch, ack
         local ok, h = pcall(function()
-            return require("ifruit_phone").bind("sunshine", {tap_select = not touch})
+            return require("ifruit_phone").bind("sunshine", {tap_select = not touch, action_receipts = ack})
         end)
         if ok and type(h) == "table" and h.step and h.close then remote = h end
     end
-    compatible = direct == touch
+    compatible = direct == touch and receipts == ack
     if not compatible and remote then remote.close() end
 end
 local allowed = { up = true, down = true, left = true, right = true, accept = true, back = true }
-local physical, stickUntil, used = false, 0, nil
+local physical, stickUntil = false, 0
 local function observe(button)
     local held = is_held(button)
     if held then physical = true end
@@ -54,27 +56,38 @@ local function remoteInput(drawn)
     end
     -- Only an actual redraw can expose a new focus or a confirmation.
     -- Drop queued repeats instead of letting another press answer a dialog.
-    local key, point, held = remote.step(rt.id, drawn, newest_seq, false, allowed, hit)
+    local key, point, held, handled, receipt = remote.step(rt.id, drawn, newest_seq, false, allowed, hit)
     if not key or (held and held > 0) or used == newest_seq then return end
-    used = newest_seq
+    used, confirm = newest_seq, handled
     local button = if key == "accept" then "a" elseif key == "back" then "b" else key
     if not direct then
         to_host({ t = "pad", b = button })
     elseif point then
-        to_host({ t = "ifruit", seq = newest_seq, b = "tap", x = point.x, y = point.y })
+        to_host({ t = "ifruit", seq = newest_seq, receipt = receipt, b = "tap", x = point.x, y = point.y })
     else
-        to_host({ t = "ifruit", seq = newest_seq, b = button })
+        to_host({ t = "ifruit", seq = newest_seq, receipt = receipt, b = button })
     end
 end
 
 local function close(reason: string)
     if remote then remote.close() end
-    used, stickUntil = nil, 0"#,
+    used, stickUntil, confirm = nil, 0, nil"#,
     )?;
     edit(
         &mut s,
         "on_frame(msg.key, msg.name, msg.w, msg.h, msg.seq)",
         "handsetFrame(msg)\n\t\ton_frame(msg.key, msg.name, msg.w, msg.h, msg.seq)",
+    )?;
+    edit(
+        &mut s,
+        r#"elseif t == "apps" and type(msg.list) == "table" then"#,
+        r#"elseif t == "ifruit_handled" then
+        if compatible and confirm and msg.app == "sunshine" and msg.seq == used
+            and open_app == msg.app and not closing and not lost_at and rt.attached and not rt.restoring then
+            confirm()
+            confirm = nil
+        end
+    elseif t == "apps" and type(msg.list) == "table" then"#,
     )?;
     // Sunshine scrolls with the physical stick through a separate event.
     edit(
@@ -90,7 +103,7 @@ local function close(reason: string)
         "for _, press in buttons:step(vise.time.clock(), is_held) do",
         r#"physical = false
     for _, press in buttons:step(vise.time.clock(), observe) do
-        physical, used = true, newest_seq"#,
+        physical, used, confirm = true, newest_seq, nil"#,
     )?;
     edit(
         &mut s,

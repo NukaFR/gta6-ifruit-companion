@@ -230,6 +230,25 @@ pub unsafe extern "C" fn ifruit_phone_v1(
         let Some(bridge) = BRIDGE.lock().ok().and_then(|b| b.upgrade()) else {
             return 0;
         };
+        if command == 4 && pixels.is_null() && len == 0 {
+            // Worker receipts never acquire a surface or deliver input.
+            let cue = bridge
+                .handset
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .confirm_dispatch(
+                    (id as u64 >> 32) as i32,
+                    id as u32,
+                    (revision >> 32) as u32,
+                    revision as u32,
+                    Instant::now(),
+                );
+            if let Some(cue) = cue {
+                bridge.phone_sound(cue);
+                return 1;
+            }
+            return 0;
+        }
         let Ok(mut surface) = bridge.surface.lock() else {
             return 0;
         };
@@ -491,6 +510,52 @@ mod tests {
         drop(viewer);
         assert_eq!(p.poll(6, false), None);
         p.close();
+        assert!(b.surface.lock().unwrap().owner.is_none());
+        // A worker can confirm only the one live VISE action. It must
+        // neither need a provider surface nor open one as a side effect.
+        let _viewer = b.latest.subscribe();
+        let mut sounds = b.sounds.subscribe();
+        let screen = crate::phone_display::Display {
+            id: 37,
+            generation: 1,
+            width: 690,
+            height: 1206,
+            readable: true,
+        };
+        let now = Instant::now();
+        let challenge = {
+            let mut menu = b.handset.lock().unwrap();
+            let probe = menu.tick(Some(screen), now).unwrap();
+            let challenge = probe["challenge"].as_u64().unwrap() as u32;
+            menu.acknowledge(
+                serde_json::from_value(serde_json::json!({
+                    "app":"sunshine","target":37,"revision":8,"challenge":challenge,
+                    "open":true,"action_receipts":true
+                }))
+                .unwrap(),
+                now,
+            );
+            challenge
+        };
+        enqueue();
+        let event = b.handset.lock().unwrap().tick(Some(screen), now).unwrap();
+        assert_eq!(event["seq"], 1);
+        assert!(!p.confirm_action(38, challenge, 8, 1));
+        assert!(!p.confirm_action(37, challenge + 1, 8, 1));
+        assert!(!p.confirm_action(37, challenge, 7, 1));
+        assert!(!p.confirm_action(37, challenge, 8, 2));
+        assert!(sounds.try_recv().is_err());
+        assert!(p.confirm_action(37, challenge, 8, 1));
+        assert!(
+            sounds
+                .try_recv()
+                .unwrap()
+                .message(Instant::now())
+                .unwrap()
+                .contains("select")
+        );
+        assert!(!p.confirm_action(37, challenge, 8, 1));
+        assert!(sounds.try_recv().is_err());
         assert!(b.surface.lock().unwrap().owner.is_none());
         disconnect(&b);
         p.show(5, &pixels);

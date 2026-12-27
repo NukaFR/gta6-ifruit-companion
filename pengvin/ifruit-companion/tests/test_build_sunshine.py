@@ -45,6 +45,7 @@ class SunshineBuilder(unittest.TestCase):
         self.sdk = self.root / "sdk"
         self.sdk.mkdir()
         (self.root / "LICENSE").write_text("GPL")
+        (self.sdk / "ifruit_phone.rs").write_text("// receipt adapter")
         (self.sdk / "real-garages-vi-0.17.2.patch").write_text(
             "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-stock\n+touch\n")
         for key in ("SDK", "RELEASES"):
@@ -91,6 +92,10 @@ assert args[1:] == ["--offline", "--locked", "--profile", "quick"]
 assert os.environ["CARGO_NET_OFFLINE"] == "true" and os.environ["RUSTUP_AUTO_INSTALL"] == "0"
 assert "RGVI_PREVIEW" not in os.environ and "CARGO_BUILD_BUILD_DIR" not in os.environ
 assert Path(os.environ["CARGO_TARGET_DIR"]) == Path.cwd().parent / "target"
+if Path("scripts/lib/real_garages_85.luau").exists():
+    assert Path("src/ifruit_phone.rs").read_text() == "// receipt adapter"
+else:
+    assert not Path("src/ifruit_phone.rs").exists()
 assert Path("src/lib.rs").read_text() == "touch\n" and Path("src/fonts/selawk.ttf").is_file()
 assert Path("scripts/lib/real_garages_core.luau").read_text() == "core"
 assert Path("../vise-bridge/Cargo.toml").is_file() and not Path("../unrelated").exists()

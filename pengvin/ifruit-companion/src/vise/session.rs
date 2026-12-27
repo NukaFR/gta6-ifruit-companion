@@ -34,6 +34,8 @@ pub(crate) struct Page {
     swipe_values: bool,
     #[serde(default)]
     settle_home_back: bool,
+    #[serde(default)]
+    action_receipts: bool,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +46,17 @@ pub(super) struct ScrollReceipt {
     challenge: u32,
     revision: u32,
     scroll_seq: u32,
+}
+
+// An app may confirm a consumed action but cannot choose the sound.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ActionReceipt {
+    app: String,
+    target: i32,
+    challenge: u32,
+    revision: u32,
+    action_seq: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -125,6 +138,7 @@ impl Session {
                 swipe_rows: false,
                 swipe_values: false,
                 settle_home_back: false,
+                action_receipts: false,
             },
             now,
         );
@@ -230,9 +244,46 @@ impl Session {
         }
         false
     }
+    pub(super) fn confirm_action(&mut self, receipt: &ActionReceipt, now: Instant) -> Option<Cue> {
+        if self.owner.as_ref()?.app != receipt.app {
+            return None;
+        }
+        self.confirm_dispatch(
+            receipt.target,
+            receipt.challenge,
+            receipt.revision,
+            receipt.action_seq,
+            now,
+        )
+    }
+    // A display and challenge have at most one owner. A competing app
+    // causes a conflict until a fresh challenge, even on the same target.
+    pub(crate) fn confirm_dispatch(
+        &mut self,
+        target: i32,
+        challenge: u32,
+        revision: u32,
+        seq: u32,
+        now: Instant,
+    ) -> Option<Cue> {
+        let p = self.owner.as_ref()?;
+        if !p.action_receipts
+            || self.scroll_pending
+            || self.seq != seq
+            || p.target != target
+            || p.challenge != challenge
+            || p.revision != revision
+        {
+            return None;
+        }
+        let cue = self.recent_cue(now)?;
+        self.feedback = None;
+        Some(cue)
+    }
     pub(crate) fn page_cue(&self, page: &Page, now: Instant) -> Option<Cue> {
         let old = self.owner.as_ref()?;
-        if self.scroll_pending
+        if old.action_receipts
+            || self.scroll_pending
             || page.app != old.app
             || page.target != old.target
             || page.challenge != old.challenge
@@ -269,6 +320,7 @@ impl Session {
                     p.swipe_rows,
                     p.swipe_values,
                     p.settle_home_back,
+                    p.action_receipts,
                     s.conflict,
                 )
             })

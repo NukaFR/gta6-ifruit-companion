@@ -26,6 +26,7 @@ fn page(challenge: u32, revision: u32) -> Page {
         swipe_rows: false,
         swipe_values: false,
         settle_home_back: false,
+        action_receipts: false,
     }
 }
 
@@ -900,4 +901,90 @@ fn rejected_held_or_cancelled_provider_actions_have_no_sound() {
     assert_eq!(s.provider_cue(7, at), None);
     s.cancel();
     assert_eq!(s.provider_cue(7, at), None);
+}
+
+#[test]
+fn action_receipts_replace_redraw_guesses_only_for_opted_in_pages() {
+    use crate::cues::Cue;
+    let (mut s, challenge, now) = connected();
+    let mut receipt = ActionReceipt {
+        app: "contractor".into(),
+        target: SCREEN.id,
+        challenge,
+        revision: 1,
+        action_seq: 1,
+    };
+    assert!(s.buttons(&[key(0x0d)], false));
+    s.next_action(SCREEN.id, now).unwrap();
+    assert_eq!(s.confirm_action(&receipt, now), None);
+    let mut opted = page(challenge, 1);
+    opted.action_receipts = true;
+    assert!(s.acknowledge(opted, now));
+    let next = page(challenge, 2);
+    assert_eq!(s.page_cue(&next, now), None);
+    for (i, (code, cue)) in [(0x0d, Cue::Select), (0x1b, Cue::Back), (0x28, Cue::Move)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = now + Duration::from_millis(50 * (i as u64 + 1));
+        assert!(s.buttons(&[key(code)], false));
+        s.next_action(SCREEN.id, at).unwrap();
+        // Neither an unrelated redraw nor an old action can confirm a command.
+        assert_eq!(s.page_cue(&next, at), None);
+        assert_eq!(s.confirm_action(&receipt, at), None);
+        receipt.action_seq += 1;
+        assert_eq!(
+            s.confirm_action(
+                &ActionReceipt {
+                    target: 11,
+                    ..receipt.clone()
+                },
+                at
+            ),
+            None
+        );
+        assert_eq!(
+            s.confirm_action(
+                &ActionReceipt {
+                    app: "other".into(),
+                    ..receipt.clone()
+                },
+                at
+            ),
+            None
+        );
+        assert_eq!(
+            s.confirm_action(
+                &ActionReceipt {
+                    revision: 2,
+                    ..receipt.clone()
+                },
+                at
+            ),
+            None
+        );
+        assert_eq!(
+            s.confirm_action(
+                &ActionReceipt {
+                    challenge: challenge + 1,
+                    ..receipt.clone()
+                },
+                at
+            ),
+            None
+        );
+        assert_eq!(
+            s.confirm_action(&receipt, at + Duration::from_millis(251)),
+            None
+        );
+        assert_eq!(s.confirm_action(&receipt, at), Some(cue));
+        assert_eq!(s.confirm_action(&receipt, at), None);
+        assert_eq!(s.page_cue(&next, at), None);
+    }
+    let at = now + Duration::from_millis(210);
+    assert!(s.buttons(&[key(0x1b)], false));
+    s.next_action(SCREEN.id, at).unwrap();
+    receipt.action_seq += 1;
+    s.cancel();
+    assert_eq!(s.confirm_action(&receipt, at), None);
 }

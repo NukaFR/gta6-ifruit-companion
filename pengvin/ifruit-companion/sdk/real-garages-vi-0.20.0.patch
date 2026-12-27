@@ -66,6 +66,21 @@ index 6a8b9bd..5ddc44a 100644
 +    g_updates = {};
      g_running = nullptr;
  }
+diff --git a/port/phone.cpp b/port/phone.cpp
+index 9e127e5..7dfca3c 100644
+--- a/port/phone.cpp
++++ b/port/phone.cpp
+@@ -105,8 +105,8 @@ void VISE_CALL on_tick(void*, double)
+         return;
+     }
+     g_kept[slot] = {key, false};
+-    char json[160];
+-    std::snprintf(json, sizeof json, "{\"t\":\"frame\",\"key\":\"0x%016llX\",\"name\":\"%s\",\"w\":%u,\"h\":%u,\"seq\":%llu,\"ifruit\":1}",
++    char json[192];
++    std::snprintf(json, sizeof json, "{\"t\":\"frame\",\"key\":\"0x%016llX\",\"name\":\"%s\",\"w\":%u,\"h\":%u,\"seq\":%llu,\"ifruit\":1,\"ifruit_ack\":1}",
+                   static_cast<unsigned long long>(key), name, wide, high, static_cast<unsigned long long>(seq));
+     if (g_api.emit_event("rgvi_phone.host", json) != VISE_OK) retry_frame();
+ }
 diff --git a/port/platform.h b/port/platform.h
 index 52782a9..5985769 100644
 --- a/port/platform.h
@@ -159,11 +174,40 @@ index 48cc507..f1b1cc0 100644
      api.log(VISE_LOG_INFO, g_on ? "rgvi-perf 1.0.0 loaded" : "rgvi-perf 1.0.0 loaded, off");
 +    return g_on ? &on_tick : nullptr;
  }
+diff --git a/src/lib.rs b/src/lib.rs
+index 808bf1b..2c86c1d 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,6 +1,8 @@
+ //! Real Garages VI on PengVIn. The game side is upstream's Luau (`scripts/`), run by VISE; its plugins are upstream's
+ //! C++ (`port/`), and Sunshine's screen on the phone is drawn here (`phone`).
+
++#[allow(dead_code)]
++mod ifruit_phone;
+ pub mod phone;
+ pub mod settings;
+
 diff --git a/src/phone/app/handset.rs b/src/phone/app/handset.rs
-index bb02b25..53cca70 100644
+index bb02b25..0bb3ec9 100644
 --- a/src/phone/app/handset.rs
 +++ b/src/phone/app/handset.rs
-@@ -45,10 +45,11 @@ impl App {
+@@ -32,23 +32,24 @@ impl App {
+         Some((item.key.clone(), visible))
+     }
+
+-    fn tap(&mut self, now: f64, x: f64, y: f64, fonts: &Fonts) {
++    fn tap(&mut self, now: f64, x: f64, y: f64, fonts: &Fonts) -> bool {
+         let Some((key, visible)) = self.hit(x, y) else {
+-            return;
++            return false;
+         };
+         self.focus_on(key.clone(), fonts);
+         if !visible {
+-            return;
++            return true;
+         } // A clipped row can only scroll into view.
+         match key.as_str() {
+             "sheet/yes" => {
                  // Even repeated taps only focus the button. Preserve its
                  // action and tell the player how to confirm from the phone.
                  let bank = self.bank();
@@ -185,7 +229,77 @@ index bb02b25..53cca70 100644
                  self.press(now, &key, fonts)
              }
              _ if ["home/car/", "home/lot/", "market/", "lot/car/", "mail/"]
-@@ -122,8 +123,41 @@ mod tests {
+@@ -68,21 +69,30 @@ impl App {
+             }
+             _ => {}
+         }
++        true
+     }
+
+-    pub(in crate::phone) fn handset(&mut self, now: f64, seq: u64, msg: &Value, fonts: &Fonts) {
++    pub(in crate::phone) fn handset(
++        &mut self,
++        now: f64,
++        seq: u64,
++        msg: &Value,
++        fonts: &Fonts,
++    ) -> bool {
+         // The Luau bridge uses JSON numbers, including e.g. 12.0.
+         if self.stale || seq == 0 || msg["seq"].as_f64() != Some(seq as f64) {
+-            return;
++            return false;
+         }
+         // The next press, even after missing a row or reaching a list
+         // boundary, must refer to a newly drawn frame. This also drops a
+         // second message from the same worker batch.
+         self.stale = true;
+-        let Some(key) = msg["b"].as_str() else { return };
++        let Some(key) = msg["b"].as_str() else {
++            return false;
++        };
+         if key == "b" {
+             self.back(now, fonts);
+-            return;
++            return true;
+         }
+         if self.stick.want != 0.0
+             || self.stick.now != 0.0
+@@ -91,21 +101,30 @@ impl App {
+                 .values()
+                 .any(|c| matches!(c.what, Waiting::Deal(_)))
+         {
+-            return;
++            return false;
+         }
+         match key {
+             "tap" => {
+                 if let (Some(x), Some(y)) = (msg["x"].as_f64(), msg["y"].as_f64()) {
+-                    self.tap(now, x, y, fonts);
++                    return self.tap(now, x, y, fonts);
+                 }
++                return false;
+             }
+             "a" if self.question_changed && self.focus() == Some("sheet/yes") => {
+                 self.close_sheet(now, fonts);
+                 self.say(now, "Details changed. Check again.".to_owned(), true);
+             }
+-            "up" | "down" | "left" | "right" | "a" => self.pad(now, key, fonts),
+-            _ => {}
++            "up" | "down" | "left" | "right" => {
++                let before = (self.focus.clone(), self.scroll);
++                self.pad(now, key, fonts);
++                return before.0 != self.focus || before.1 != self.scroll;
++            }
++            "a" if self.focus().is_some_and(|k| self.item(k).is_some()) => {
++                self.pad(now, key, fonts)
++            }
++            _ => return false,
+         }
++        true
+     }
+ }
+
+@@ -122,8 +141,41 @@ mod tests {
          (app, canvas)
      }
 
@@ -228,7 +342,7 @@ index bb02b25..53cca70 100644
      }
 
      fn point(app: &App, key: &str, seq: u64) -> Value {
-@@ -168,12 +202,7 @@ mod tests {
+@@ -168,12 +220,7 @@ mod tests {
          tap(&mut app, &mut c, "sheet/no", 2);
          assert!(app.sheet.is_none());
          tap(&mut app, &mut c, "form-llc", 3);
@@ -242,3 +356,88 @@ index bb02b25..53cca70 100644
          assert!(app.draw(&mut c));
          app.handset(0., 4, &json!({"seq":4,"b":"a"}), &c.fonts);
          assert!(app.sheet.is_none());
+@@ -242,6 +289,24 @@ mod tests {
+         assert_eq!(app.focus(), Some("market/b"));
+     }
+
++    #[test]
++    fn acknowledge_only_real_interactions_before_redraw() {
++        let (mut app, mut c) = open(starter(25000));
++        let blank = json!({"seq":1,"b":"tap","x":0.5,"y":0.04});
++        assert!(!app.handset(0., 1, &blank, &c.fonts));
++        assert!(app.draw(&mut c));
++        let letter = point(&app, "home/letter", 2);
++        assert!(!app.handset(0., 3, &letter, &c.fonts));
++        assert!(app.handset(0., 2, &letter, &c.fonts));
++        assert!(!app.handset(0., 2, &letter, &c.fonts));
++        assert!(app.draw(&mut c));
++        assert!(app.handset(0., 3, &json!({"seq":3,"b":"b"}), &c.fonts));
++        assert!(app.draw(&mut c));
++        app.stick.want = 0.5;
++        assert!(!app.handset(0., 4, &json!({"seq":4,"b":"a"}), &c.fonts));
++        assert!(app.take_messages().is_empty());
++    }
++
+     #[test]
+     fn lost_upload_retries_on_poll_only_once() {
+         let (mut app, mut c) = letter();
+diff --git a/src/phone/mod.rs b/src/phone/mod.rs
+index 21cb23c..88fb49d 100644
+--- a/src/phone/mod.rs
++++ b/src/phone/mod.rs
+@@ -173,6 +173,25 @@ struct Open {
+     drawn: Option<Instant>,
+ }
+
++// The worker has already validated the frame and actual hit. A synchronous
++// receipt avoids two more script ticks at low FPS. Luau numbers may be floats.
++fn confirm_hit(receipt: &Value) -> bool {
++    static PHONE: crate::ifruit_phone::Provider = crate::ifruit_phone::Provider::new();
++    let integer = |name: &str| {
++        let n = receipt[name].as_f64()?;
++        (n == f64::from(n as u32)).then_some(n as u32)
++    };
++    let (Some(target), Some(challenge), Some(revision), Some(seq)) = (
++        integer("target"),
++        integer("challenge"),
++        integer("revision"),
++        integer("action_seq"),
++    ) else {
++        return false;
++    };
++    receipt["app"] == APP && PHONE.confirm_action(target as i32, challenge, revision, seq)
++}
++
+ fn run(inbox: &Receiver<Order>, shared: &Shared, folder: &std::path::Path, outside: Outside) {
+     let start = Instant::now();
+     let mut canvas: Option<Canvas> = None;
+@@ -226,8 +245,14 @@ fn run(inbox: &Receiver<Order>, shared: &Shared, folder: &std::path::Path, outsi
+                             if m["t"] == "ifruit" {
+                                 // seq increases across opens. Until the first
+                                 // draw there is no valid seq for this session.
+-                                if open.drawn.is_some() {
+-                                    open.app.handset(now, seq, &m, &canvas.fonts);
++                                if open.drawn.is_some()
++                                    && open.app.handset(now, seq, &m, &canvas.fonts)
++                                    && !confirm_hit(&m["receipt"])
++                                {
++                                    // Fall back to the controller if the native SDK is unavailable.
++                                    (outside.send)(
++                                        &json!({"t":"ifruit_handled","app":APP,"seq":seq}),
++                                    );
+                                 }
+                             } else {
+                                 open.app.message(now, &m, &canvas.fonts);
+diff --git a/tests/fake_vise.cpp b/tests/fake_vise.cpp
+index e11ce3d..05d4612 100644
+--- a/tests/fake_vise.cpp
++++ b/tests/fake_vise.cpp
+@@ -1108,7 +1108,7 @@ void pictures_go_to_the_phone()
+     CHECK(pictures.size() == 5 && released.empty());
+     CHECK(pictures[0].name == "rgvi_frame_1" && pictures[1].name == "rgvi_frame_2" && pictures[2].name == "rgvi_frame_0" &&
+           pictures[3].name == "rgvi_frame_1");
+-    CHECK(heard("rgvi_phone.host") == R"({"t":"frame","key":"0xAB00000000000004","name":"rgvi_frame_2","w":691,"h":1211,"seq":5,"ifruit":1})");
++    CHECK(heard("rgvi_phone.host") == R"({"t":"frame","key":"0xAB00000000000004","name":"rgvi_frame_2","w":691,"h":1211,"seq":5,"ifruit":1,"ifruit_ack":1})");
+     // the app was put away: the three that are left go
+     send("rgvi_phone.to_host", R"({"t":"free"})");
+     CHECK(released.empty() && app_messages.empty());

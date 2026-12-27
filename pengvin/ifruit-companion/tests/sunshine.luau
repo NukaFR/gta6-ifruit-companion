@@ -1,6 +1,7 @@
 -- Replay each renderer in a fresh VM scope with the installed controller,
 -- physical input reader and button debouncer. Only the VISE boundary is fake.
-local function exercise(direct)
+local function exercise(direct, receipts)
+    local confirmed = {}
     local listeners, commands, events = {}, {}, {}
     local tick, page, held, duringDraw
     local now, surface, launch, open = 0, 35, true, true
@@ -16,7 +17,9 @@ local function exercise(direct)
         if name == "HUD::GET_DEFAULT_SCRIPT_RENDERTARGET_RENDER_ID" then return 1 end
     end
     local function emit(topic, msg)
-        if topic == "ifruit:page_v1" then page = msg end
+        if topic == "ifruit:page_v1" then
+            if msg.action_seq then table.insert(confirmed, msg) else page = msg end
+        end
         if topic == "rgvi_phone.to_host" then
             events[msg.t] = msg
             if msg.t == "pad" or msg.t == "ifruit" then table.insert(commands, msg) end
@@ -68,7 +71,7 @@ local function exercise(direct)
     local host = listeners["rgvi_phone.host"]
     local function frame(n, conflict)
         local touch = if conflict then not direct else direct
-        host({t="frame", seq=n, key="texture"..n, name="page", w=690, h=1206, ifruit=if touch then 1 else nil})
+        host({t="frame", seq=n, key="texture"..n, name="page", w=690, h=1206, ifruit=if touch then 1 else nil, ifruit_ack=if receipts then 1 else nil})
     end
     local function step(dt)
         now += dt or 0.03
@@ -82,6 +85,7 @@ local function exercise(direct)
     end
     local function active()
         assert(page.open and page.app == "sunshine" and page.target == surface and page.challenge == challenge)
+        assert((page.action_receipts == true) == (receipts == true))
         assert(page.tap_select == not direct and not page.back_only)
     end
     local function press(kind, route, duration)
@@ -97,6 +101,13 @@ local function exercise(direct)
         local msg = table.remove(commands)
         assert(msg.t == (if direct then "ifruit" else "pad"))
         assert(msg.seq == (if direct then n else nil))
+        if receipts then
+            local r = msg.receipt
+            assert(r.app == page.app and r.target == surface and r.challenge == challenge)
+            assert(r.revision == page.revision and r.action_seq == seq and table.isfrozen(r))
+        else
+            assert(not msg.receipt)
+        end
         if direct and expected == "tap" then
             assert(msg.b == "tap" and msg.x == 0.37 and msg.y == 0.56)
         else
@@ -112,6 +123,18 @@ local function exercise(direct)
     assert(surface == 321)
     probe() active()
     press("tap") step() expect(1, "tap")
+    host({t="ifruit_handled", app="sunshine", seq=0})
+    host({t="ifruit_handled", app="other", seq=1})
+    assert(#confirmed == 0)
+    host({t="ifruit_handled", app="sunshine", seq=1})
+    host({t="ifruit_handled", app="sunshine", seq=1})
+    if receipts then
+        assert(#confirmed == 1 and confirmed[1].app == "sunshine" and confirmed[1].action_seq == seq)
+        assert(confirmed[1].target == surface and confirmed[1].challenge == challenge)
+        assert(confirmed[1].revision == page.revision and not confirmed[1].cue)
+    else
+        assert(#confirmed == 0)
+    end
     press("accept") step()
     assert(#commands == 0, "a second press could confirm without a redraw")
 
@@ -126,6 +149,8 @@ local function exercise(direct)
     press("accept") step() expect(3, "a")
 
     frame(4) step()
+    host({t="ifruit_handled", app="sunshine", seq=3})
+    assert(#confirmed == (if receipts then 1 else 0))
     press("tap")
     duringDraw = function() frame(5) end
     step()
@@ -136,6 +161,9 @@ local function exercise(direct)
     press("accept", old) step()
     assert(#commands == 0, "expired probe still authorized input")
     press("back") step() expect(5, "b")
+    probe()
+    host({t="ifruit_handled", app="sunshine", seq=5})
+    assert(#confirmed == (if receipts then 1 else 0))
 
     frame(6) step()
     press("tap") frame(7, true) step() probe()
@@ -169,4 +197,5 @@ end
 
 exercise(false)
 exercise(true)
+exercise(true, true)
 print("Sunshine direct taps, stock Select, stale frames, input priority and closing passed")
