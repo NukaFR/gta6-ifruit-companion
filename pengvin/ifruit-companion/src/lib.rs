@@ -494,7 +494,7 @@ struct Companion {
     cleared_phone_dof: AtomicBool,
     phone_cam_ctx: AtomicUsize,
     seen_item_conds: Mutex<Vec<(u32, [u8; 4])>>,
-    last_phone_sample: Mutex<Option<PhoneSample>>,
+    phone_history: Mutex<(Option<PhoneSample>, phone_state::Opening)>,
     player_ped: u64,
     server: Mutex<Option<RunningServer>>,
     relay: Mutex<Option<managed::Managed>>,
@@ -909,7 +909,7 @@ impl NativeMod for Companion {
             cleared_phone_dof: AtomicBool::new(false),
             phone_cam_ctx: AtomicUsize::new(0),
             seen_item_conds: Mutex::new(Vec::new()),
-            last_phone_sample: Mutex::new(None),
+            phone_history: Mutex::default(),
             player_ped,
             server: Mutex::new(Some(server)),
             relay: Mutex::new(managed::pengvin(host, &config_path)),
@@ -1125,7 +1125,8 @@ impl NativeMod for Companion {
             None
         };
         let state_sample = sample.map(|(_, a, s, m, c, f)| (a, s, m, c, f));
-        let mut last = self.last_phone_sample.lock().unwrap();
+        let mut history = self.phone_history.lock().unwrap();
+        let (last, opening) = &mut *history;
         if state_sample != *last {
             *last = state_sample;
             if let Some((active, state, mode, cell_cam, fp_cam)) = state_sample {
@@ -1137,14 +1138,17 @@ impl NativeMod for Companion {
                 );
             }
         }
-        drop(last);
         let PhoneStatus {
             visible,
             interactive: interactive_open,
             ready,
-        } = sample
-            .map(|(ped, active, state, ..)| self.phone_status(&ped, active, state))
-            .unwrap_or_default();
+        } = if let Some((ped, active, state, ..)) = sample {
+            self.phone_status(&ped, active, state, opening)
+        } else {
+            *opening = phone_state::Opening::default();
+            PhoneStatus::default()
+        };
+        drop(history);
         self.bridge.ready.store(ready, Ordering::Relaxed);
         let cell_cam = state_sample.is_some_and(|(_, _, _, cell_cam, _)| cell_cam);
         let fp_cam = state_sample.is_some_and(|(_, _, _, _, fp_cam)| fp_cam);

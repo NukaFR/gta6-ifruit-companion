@@ -1,6 +1,7 @@
 //! PengVIn phone availability and live UI detection on the script thread.
 use super::Companion;
 use pengvin_mod::Host;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 struct PhoneAccess {
@@ -15,7 +16,8 @@ impl PhoneAccess {
     }
 }
 
-/// The 1.0.2.1 phone grid has a unique Reminders prompt. Check the same
+/// The Reminders prompt can identify the grid when its label is published.
+/// It may also be drawn with no matching label. Check the same
 /// active label list as PengVIn's rico::keyboard_events::phone_app_grid.
 /// Use checked host reads: prompts can be replaced while the UI updates.
 fn reminders_prompt(host: Host) -> bool {
@@ -60,6 +62,43 @@ pub(super) struct PhoneStatus {
     pub(super) visible: bool,
     pub(super) interactive: bool,
     pub(super) ready: bool,
+}
+
+/// Some openings go directly from raising (active, 9) to -1 and
+/// never publish a Reminders label. A normal opening or a closing task
+/// must not be mistaken for this transition.
+#[derive(Default)]
+pub(super) struct Opening {
+    raising: bool,
+    free_since: Option<Instant>,
+}
+
+impl Opening {
+    fn confirms_home(
+        &mut self,
+        active: bool,
+        state: i32,
+        access: Option<PhoneAccess>,
+        was_visible: bool,
+        now: Instant,
+        free_home: impl FnOnce() -> bool,
+    ) -> bool {
+        if state != -1 || !was_visible || !access.is_some_and(|a| a.task_running && !a.loading) {
+            self.raising = active && state == 9;
+            self.free_since = None;
+            return false;
+        }
+        // Even a live grid is too early for Escape while the hand rises.
+        if !self.raising || active || !free_home() {
+            self.free_since = None;
+            return false;
+        }
+        // PengVIn can retain FREE for 150 ms after a frame. Observe a
+        // selected, uncovered upright home beyond that lifetime. Losing
+        // it withdraws permission immediately, even during a long stow.
+        let since = *self.free_since.get_or_insert(now);
+        now.saturating_duration_since(since) > Duration::from_millis(150)
+    }
 }
 
 fn phone_status(
@@ -107,7 +146,13 @@ fn is_phone_interactive(active: bool, state: i32) -> bool {
 }
 
 impl Companion {
-    pub(super) fn phone_status(&self, ped: &[u64; 2], active: bool, state: i32) -> PhoneStatus {
+    pub(super) fn phone_status(
+        &self,
+        ped: &[u64; 2],
+        active: bool,
+        state: i32,
+        opening: &mut Opening,
+    ) -> PhoneStatus {
         let access = if state < 0 {
             self.phone_access(ped)
         } else {
@@ -117,13 +162,16 @@ impl Companion {
             .bridge
             .visible
             .load(std::sync::atomic::Ordering::Relaxed);
+        let home = || crate::grid::home(self.host.phone().state());
+        let confirmed =
+            opening.confirms_home(active, state, access, was_visible, Instant::now(), home);
         phone_status(
             active,
             state,
             access,
             was_visible,
-            || reminders_prompt(self.host),
-            || crate::grid::home(self.host.phone().state()),
+            || confirmed || reminders_prompt(self.host),
+            home,
         )
     }
 
@@ -160,7 +208,6 @@ mod tests {
         server::{self, Bridge},
     };
     use std::sync::atomic::Ordering;
-    use std::time::{Duration, Instant};
 
     #[test]
     fn startup_waits_for_both_loading_and_phone_permission() {
@@ -220,6 +267,124 @@ mod tests {
             phone_status(false, -1, None, false, || true, || false),
             PhoneStatus::default()
         );
+    }
+
+    #[test]
+    fn missing_label_after_raising_requires_a_renewed_free_grid() {
+        use pengvin_mod::phone::PhoneState;
+        let start = Instant::now();
+        let task = PhoneAccess {
+            loading: false,
+            can_use: false,
+            task_running: true,
+        };
+        let free = PhoneState {
+            flags: PhoneState::HOME | PhoneState::FREE,
+            selected: 99,
+            slot: 0,
+            ..PhoneState::default()
+        };
+        let mut opening = Opening::default();
+        let mut sample = |ms, active, state, phone| {
+            let confirmed = opening.confirms_home(
+                active,
+                state,
+                Some(task),
+                true,
+                start + Duration::from_millis(ms),
+                || crate::grid::home(phone),
+            );
+            phone_status(
+                active,
+                state,
+                Some(task),
+                true,
+                || confirmed,
+                || crate::grid::home(phone),
+            )
+        };
+        // First wake on the RedMagic. No prompt label is readable, even
+        // though the phone is showing its home. A held pose cannot grant Back.
+        assert!(!sample(0, true, 9, free).interactive);
+        assert!(!sample(900, true, -1, free).interactive);
+        assert!(!sample(1300, true, -1, free).interactive);
+        assert!(!sample(1400, false, -1, free).interactive);
+        assert!(!sample(1550, false, -1, free).interactive);
+        assert!(sample(1551, false, -1, free).interactive);
+        assert!(sample(60000, false, -1, free).interactive);
+        let mut at = 60000;
+        for invalid in [
+            PhoneState {
+                selected: 0,
+                ..free
+            },
+            PhoneState { slot: -1, ..free },
+            PhoneState { open: 1, ..free },
+            PhoneState {
+                flags: PhoneState::HOME,
+                ..free
+            },
+            PhoneState {
+                flags: free.flags | PhoneState::LANDSCAPE,
+                ..free
+            },
+        ] {
+            assert!(!sample(at + 1, false, -1, invalid).interactive);
+            assert!(!sample(at + 2, false, -1, free).interactive);
+            assert!(sample(at + 200, false, -1, free).interactive);
+            at += 200;
+        }
+        // Once the game reports an ordinary state this exception is over.
+        sample(61000, false, 5, free);
+        assert!(!sample(62000, false, -1, free).interactive);
+        assert!(!sample(69000, false, -1, free).interactive);
+    }
+
+    #[test]
+    fn continuing_task_or_cached_home_cannot_start_a_recovery() {
+        let task = PhoneAccess {
+            loading: false,
+            can_use: false,
+            task_running: true,
+        };
+        let now = Instant::now();
+        for (active, state, access, visible) in [
+            (false, 9, None, true),
+            (false, 5, None, true),
+            (true, 13, None, true),
+            (false, -1, Some(task), false),
+            (false, -1, None, true),
+            (
+                false,
+                -1,
+                Some(PhoneAccess {
+                    loading: true,
+                    ..task
+                }),
+                true,
+            ),
+            (
+                false,
+                -1,
+                Some(PhoneAccess {
+                    task_running: false,
+                    ..task
+                }),
+                true,
+            ),
+        ] {
+            let mut opening = Opening::default();
+            let mut check = |a, s, access, v, t| {
+                opening.confirms_home(a, s, access, v, now + Duration::from_millis(t), || true)
+            };
+            assert!(!check(false, -1, Some(task), true, 0));
+            assert!(!check(false, -1, Some(task), true, 300));
+            assert!(!check(true, 9, None, false, 400));
+            assert!(!check(false, -1, Some(task), true, 500));
+            assert!(!check(active, state, access, visible, 600));
+            assert!(!check(false, -1, Some(task), true, 800));
+            assert!(!check(false, -1, Some(task), true, 1200));
+        }
     }
 
     #[test]
