@@ -59,7 +59,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
             end
         end
     end
-    function phone.read()
+    function phone.read(physical)
         if not layout then return nil end
         if not active() or layout.page ~= app.page or layout.scroll ~= app.scroll
             or layout.selected ~= app.sel or layout.target ~= phone.rt or layout.entity ~= phone.on
@@ -73,11 +73,18 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
             return nil
         end
         if target == phone.rt then phone.verified = true end
-        local blocked = false
-        for i, held in ipairs(list_signals()) do
-            if held or game_menu.held[i] then blocked = true break end
+        if not physical then
+            for i, held in ipairs(list_signals()) do
+                if held or game_menu.held[i] then physical = true break end
+            end
         end
-        local kind, index, _, confirm = handset.step(phone.rt, serial, serial, blocked, allowed, hit)
+        if physical then
+            if not handset.navigation or not handset.poll then phone.cancel() return nil end
+            -- Discard queued touches on press and release, including stick repeats.
+            handset.poll(phone.rt, serial, false, false, true)
+            return nil, nil, handset.navigation
+        end
+        local kind, index, _, confirm = handset.step(phone.rt, serial, serial, false, allowed, hit)
         if kind == "scroll" then
             app.sel = math.clamp(app.sel + index, 1, math.max(1, #app.page.rows))
             if app.sel ~= layout.selected then handset.scrolled() end
@@ -99,17 +106,21 @@ local function app_input()"#,
         elseif pad("DPAD_DOWN") or key(0x28) or s > 0 or gm[2] then "down"
         elseif pad("A") or key(0x0D) or gm[3] then "accept"
         elseif pad("B") or key(0x08) or key(0x1B) or gm[4] then "back" else nil
-    local confirm, prior = nil, app.sel
-    if button then
-        phone.cancel()
-    else
-        button, confirm = phone.read()
-        if button == "back" or button == "accept" then
-            -- The original handler below dispatches only existing rows.
-            -- Revoke queued presses before a booking or a handoff.
-            if confirm and (button == "back" or p.rows[app.sel]) then confirm() end
-            phone.cancel()
+    local prior = app.sel
+    local remote, confirm, navigation = phone.read(button ~= nil)
+    button = button or remote
+    if button == "back" or button == "accept" then
+        -- Report only dispatched rows, before a booking or a handoff.
+        local item = p.rows[app.sel]
+        if button == "back" or item then
+            if confirm then confirm()
+            elseif navigation then
+                local back = button == "back" or item.action == "close"
+                    or (p.back and item.action == p.back.action and item.arg == p.back.arg)
+                navigation(if back then "back" else "select")
+            end
         end
+        phone.cancel()
     end
     if button == "up" then"#,
     )?;
@@ -118,7 +129,12 @@ local function app_input()"#,
         edit(
             &mut s,
             &step,
-            &format!("{step}\n        if confirm and app.sel ~= prior then confirm() end"),
+            &format!(
+                r#"{step}
+        if app.sel ~= prior then
+            if confirm then confirm() elseif navigation then navigation("move") end
+        end"#
+            ),
         )?;
     }
     for (source, kind) in [

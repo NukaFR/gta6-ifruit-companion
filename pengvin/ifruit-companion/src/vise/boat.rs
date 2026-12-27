@@ -127,7 +127,14 @@ local function remote()
         if action and action.kind == "back" then return "back", confirm end
         return nil
     end
-    local key, i, _, confirm = handset.step(surface, layout, pageKey(), blocked, allowed, pick)
+    if blocked then
+        if not handset.navigation or layout ~= pageKey() then release() return nil end
+        handset.poll(surface, layout, false, false, true)
+        -- Back may release the surface inside the original handler.
+        if Input.pressed("back") then handset.navigation("back") return nil end
+        return nil, nil, handset.navigation
+    end
+    local key, i, _, confirm = handset.step(surface, layout, pageKey(), false, allowed, pick)
     if key == "scroll" then
         if page then row = math.clamp(row + i, 1, 2)
         else at = math.clamp(at + i, 1, math.max(1, #state.boats)) end
@@ -154,16 +161,21 @@ local function dispatch(remoteKey, confirm)
     edit(
         &mut dispatch,
         route,
-        &format!("{route}\n                if confirm then confirm() end"),
+        &format!("{route}\n                return true"),
     )?;
     dispatch.push_str(
         r#"
 local function buttons()
-    local key, confirm = remote()
+    local key, confirm, navigation = remote()
     local previous, boat, choice = page, at, row
-    dispatch(key, confirm)
-    if confirm and key ~= "back" and (page ~= previous or boat ~= at or choice ~= row) then
+    local routed = dispatch(key, confirm)
+    local selected = routed or page ~= previous
+    local moved = boat ~= at or choice ~= row
+    if confirm and key ~= "back" and (selected or moved) then
         confirm()
+    elseif navigation then
+        if selected then navigation("select")
+        elseif moved then navigation("move") end
     end
 end
 "#,
@@ -178,13 +190,19 @@ pub(super) const REPLAY: &str = r#"
 local function run(mode)
     local handlers, ack, physical, display = {}, nil, nil, 35
     local launch, failed, requests = true, false, 0
-    local confirmed = {}
+    local confirmed, cues = {}, {}
     local function noop() end
     local function down(key) return physical == key end
     local vise = {
         events = {
             on = function(name, f) handlers[name] = f end,
             emit = function(name, msg)
+                if name == "ifruit:page_v1" and msg.navigation then
+                    assert(ack and ack.open and ack.local_only and not ack.back_only)
+                    assert(msg.target == display and msg.challenge == ack.challenge and msg.app == ack.app)
+                    assert(msg.revision == ack.revision and not msg.action_seq)
+                    table.insert(cues, msg.navigation)
+                end
                 if name == "ifruit:page_v1" and msg.open ~= nil then ack = msg end
                 if name == "ifruit:page_v1" and msg.action_seq then table.insert(confirmed, msg) end
                 if name == "vicegarage.boathoes.do" and (msg.what == "order" or msg.what == "route") then
@@ -251,7 +269,7 @@ local function run(mode)
         probe()
         assert(not ack and not state, "no input before the display is attached")
     end
-    if mode == "splash" or mode == "early" then boats() end
+    if mode == "splash" or mode == "early" or mode == "keys" or mode == "stolen" then boats() end
     tick(.01)
     probe()
     tick(.01)
@@ -263,6 +281,54 @@ local function run(mode)
         assert(open and not page and requests == 0)
     end
     assert(ack.action_receipts and #confirmed == 0, "splash accepts only Back and ignores redraws")
+    if mode == "keys" or mode == "stolen" then
+        tick(1.6)
+        tick(.01)
+        assert(open and ack.open and not ack.back_only and at == 1)
+        if mode == "stolen" then
+            display, physical = 987, "down"
+            tick(.01)
+            assert(at == 2 and not ack.open and #cues == 0 and #confirmed == 0)
+            return
+        end
+        local function key(k, cue)
+            local n = #cues
+            physical = k
+            tick(.01)
+            physical = nil
+            tick(.01)
+            assert(#cues == n + (if cue then 1 else 0) and (not cue or cues[#cues] == cue), k)
+            assert(#confirmed == 0 and (not open or not ack.local_only))
+        end
+        press("back")
+        key("down", "move")
+        assert(open and at == 2 and not page, "physical press discarded queued Back")
+        key("down", nil)
+        key("accept", "select")
+        assert(page and row == 1)
+        key("down", "move")
+        key("accept", "select")
+        assert(requests == 1 and page and row == 2, "route dispatch need not change the page")
+        key("back", "back")
+        key("accept", "select")
+        key("accept", "select")
+        assert(requests == 2 and not page)
+        handlers["vicegarage.boathoes.state"]({v=1, price="$50",
+            boats={{id="01", name="Test", place="Dock", why="Unavailable"}}})
+        tick(.01)
+        tick(.01)
+        probe() -- the new boat list retired the old ownership challenge
+        tick(.01)
+        key("accept", "select")
+        key("accept", nil)
+        key("down", "move")
+        key("accept", nil)
+        assert(requests == 2, "blocked actions must stay silent")
+        key("back", "back")
+        key("back", "back")
+        assert(not open and not ack.open and display == 35)
+        return
+    end
     if mode == "early" then
         press("back")
         tick(1.6)
@@ -334,12 +400,13 @@ local function run(mode)
         assert(not ack.open and requests == 0, "failed paint retained ownership")
         return
     end
+    assert(#cues == 0, "remote actions also emitted physical sounds")
     local count = #confirmed
     press("back")
     tick(.01)
     assert(#confirmed == count + 1 and confirmed[#confirmed].action_seq == seq)
     assert(not open and not ack.open and display == 35 and requests == 0, "Back must restore the phone")
 end
-for _, mode in {"splash", "early", "loading", "list", "physical", "lost", "failed"} do run(mode) end
-print("Boat Hoes early Back, list handoff, physical input, ownership and failed paint passed")
+for _, mode in {"splash", "early", "loading", "list", "physical", "lost", "failed", "keys", "stolen"} do run(mode) end
+print("Boat Hoes local cues, early Back, list handoff, physical input, ownership and failed paint passed")
 "#;

@@ -74,7 +74,9 @@ If reloading a VISE script removes the shared UI Kit texture, the supported Apps
 
 For lists drawn by the game, the companion checks for an actual change of the highlighted item after an arrow key, D-pad or left-stick movement. It uses the selection already observed by the native touch layer. A missing selection, a new page or a held direction at the end of a list adds no sound. A slow frame or a lost connection can drop a click. The companion discards movement after a 160 ms gap to avoid playing it on a later screen. These movements never request Android touch feedback. Apps with their own display continue to supply their own confirmations.
 
-The Apps folder, ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes confirm navigation sounds as they handle a press. Blank areas, locked tiles, blocked Contractor rows and swipes that leave the selection unchanged stay silent. In ViceGarage, a click on a setting means the menu sent the request to the provider. The resulting value still comes from the mod.
+The Apps folder, ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes confirm navigation sounds as they handle a press on Android. Blank areas, locked tiles, blocked Contractor rows and swipes that leave the selection unchanged stay silent. In ViceGarage, a click on a setting means the menu sent the request to the provider. The resulting value still comes from the mod.
+
+Keyboard and controller actions in the Apps folder, ViceGarage, The Contractor, Boat Hoes and Trailer Hoes can also play Move, Select and Back on Android. The app must be visible on the in-game phone. Using the same trailer menu in the world stays silent on Android. A click confirms the menu action and does not guarantee a booking or delivery.
 
 In ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes, a vertical swipe moves up to five rows on release and stops at the ends of the list. Slide back to your starting point to cancel. Wait for the new highlight before using Select. [Menus with row swipes](VISE.md#scrolling-a-list) require the current `route_id` for input.
 

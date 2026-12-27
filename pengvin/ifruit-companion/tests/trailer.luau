@@ -1,5 +1,6 @@
 -- Replay only the staged phone handler. No native, payment or world calls.
 local listener, owner, confirmations, moves, requests = nil, nil, {}, {}, {}
+local cues = {}
 local vise = { events = {
     on = function(topic, callback)
         assert(topic == "ifruit:handset_v1")
@@ -7,7 +8,12 @@ local vise = { events = {
     end,
     emit = function(topic, data)
         assert(topic == "ifruit:page_v1")
-        if data.action_seq then table.insert(confirmations, data.action_seq)
+        if data.navigation then
+            assert(owner.open and owner.local_only and owner.revision == data.revision)
+            assert(data.app == owner.app and data.target == owner.target and data.challenge == owner.challenge)
+            assert(not data.action_seq and not data.scroll_seq)
+            table.insert(cues, data.navigation)
+        elseif data.action_seq then table.insert(confirmations, data.action_seq)
         elseif data.scroll_seq then table.insert(moves, data.scroll_seq)
         else owner = data end
     end,
@@ -29,8 +35,8 @@ local physical, entity, target = nil, 23, 109
 local function phone_api() return true end
 local function phone_entity() return entity end
 local function call() return true, target end
-local function stick_move() return 0 end
-local function key() return false end
+local function stick_move() return if physical == "stick" then -1 else 0 end
+local function key(code) return physical == code end
 local function pad(button) return button == physical end
 local function list_signals() return {false,false,false,false} end
 local function act(row) table.insert(requests, row) end
@@ -74,11 +80,13 @@ assert(app.sel == 1 and #confirmations == 2 and confirmations[2] == seq)
 sync()
 press("scroll")
 assert(app.sel == #app.page.rows and #moves == 1 and moves[1] == seq and #confirmations == 2)
+assert(#cues == 0)
 sync()
 physical = "A"
 press("back")
 physical = nil
 assert(#requests == 2 and app.open and not owner.open and #confirmations == 2)
+assert(#cues == 1 and cues[1] == "back", "Close row")
 sync()
 entity = 24
 press("accept")
@@ -98,15 +106,67 @@ for _, mode in {"world", "paying", "trader", "overlay", "held", "changed"} do
     elseif mode == "held" then game_menu.held[2] = true
     else app.page = Core.main_page(0) end
     press("accept")
-    assert(not owner.open and #requests == 2 and #confirmations == 2, mode)
+    if mode == "held" then assert(owner.local_only) else assert(not owner.open, mode) end
+    assert(#requests == 2 and #confirmations == 2 and #cues == 1, mode)
     app.mode, paying, app.trader, Draw.state.backend, game_menu.held[2] = "phone", false, false, "game", false
+end
+-- Physical actions still work in world menus and after display theft,
+-- but neither is an Android phone action.
+for _, mode in {"world", "lost", "stale"} do
+    sync()
+    if mode == "world" then app.mode = "list"
+    elseif mode == "lost" then target = 36
+    else app.page = Core.main_page(0) end
+    local prior = app.sel
+    physical = "DPAD_UP"
+    app_input()
+    physical, app.mode, target = nil, "phone", 109
+    assert(app.sel ~= prior and #cues == 1 and not owner.open, mode)
 end
 app.page, app.sel = {rows={}}, 1
 sync()
 press("down")
 press("accept")
 assert(#requests == 2 and #confirmations == 2 and app.open)
+physical = "A"
+app_input()
+physical = nil
+assert(#cues == 1 and #requests == 2)
+app.page, app.sel = Core.main_page(1), 1
+sync()
+physical = 0x28
+press("accept")
+assert(app.sel == 2 and owner.local_only and #requests == 2 and #confirmations == 2)
+paint()
+physical = "stick"
+app_input()
+assert(app.sel == 1 and owner.local_only and table.concat(cues, ",") == "back,move,move")
+paint()
+physical = nil
+game_menu.held[1] = true
+app_input()
+assert(owner.local_only and #cues == 3)
+game_menu.held[1] = false
+app_input()
+assert(owner.open and not owner.local_only and #requests == 2)
+game_menu.press[3] = true
+app_input()
+game_menu.press[3] = false
+assert(#requests == 3 and cues[4] == "select" and not owner.open)
+app.page = Core.shop_page(Core.CATALOG, true, 1)
+sync()
+physical = "B"
+app_input()
+physical = nil
+assert(#requests == 4 and table.concat(cues, ",") == "back,move,move,select,back")
+app.sel = #app.page.rows
+sync()
+physical = 0x0D
+app_input()
+physical = nil
+assert(requests[5] == app.page.rows[app.sel] and cues[6] == "back", "painted return row")
+app.page, app.sel = Core.main_page(1), 1
 sync()
 press("back")
 assert(not app.open and not owner.open and #confirmations == 3 and confirmations[3] == seq)
-print("Trailer Hoes real list input, silent misses, physical priority and world isolation passed")
+print("Trailer Hoes local cues, real list input, silent misses, physical priority and world isolation passed")
