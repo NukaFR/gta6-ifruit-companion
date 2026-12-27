@@ -10,6 +10,9 @@ use std::{
 
 const PROBE: Duration = Duration::from_millis(95);
 const TIMEOUT: Duration = Duration::from_millis(450);
+// VISE can finish polling just after the host pumps a slow frame. Allow
+// that one in-flight reply to preserve the picture, never to deliver input.
+const RECHECK: Duration = Duration::from_millis(200);
 const LIMIT: usize = 12;
 const ROW_STEP: f32 = 0.067;
 
@@ -36,6 +39,8 @@ pub(crate) struct Page {
     settle_home_back: bool,
     #[serde(default)]
     action_receipts: bool,
+    #[serde(default)]
+    probe_seq: u32,
 }
 
 #[derive(Deserialize)]
@@ -103,6 +108,9 @@ pub(crate) struct Session {
     display: Option<Display>,
     challenge: u32,
     last_probe: Option<Instant>,
+    probe_seq: u32,
+    answered: Option<u32>,
+    rechecking: Option<u32>,
     repaint_due: bool,
     // The first probe starts a deadline. Only a matching page response may
     // extend it, even if we keep retrying the probe while waiting for a reply.
@@ -139,6 +147,7 @@ impl Session {
                 swipe_values: false,
                 settle_home_back: false,
                 action_receipts: false,
+                probe_seq: 0,
             },
             now,
         );
@@ -160,6 +169,8 @@ impl Session {
         self.conflict = false;
         self.display = None;
         self.last_probe = None;
+        self.answered = None;
+        self.rechecking = None;
         self.repaint_due = false;
         self.deadline = None;
         self.sent = None;
@@ -170,6 +181,7 @@ impl Session {
     }
     pub(crate) fn active(&self) -> bool {
         !self.conflict
+            && self.rechecking.is_none()
             && (self.owner.is_some() || self.provider.is_some())
             && !self.expired(Instant::now())
     }
@@ -335,9 +347,17 @@ impl Session {
         self.apply_page(page, now);
         before != identity(self)
     }
-    fn apply_page(&mut self, page: Page, now: Instant) {
-        // Callbacks can run before the next game tick after a long pause.
-        if self.expired(now) {
+    fn within_recheck(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|until| now < until + RECHECK)
+    }
+    fn apply_page(&mut self, mut page: Page, now: Instant) {
+        // The sequence identifies one poll, not the contents of the page.
+        let seq = std::mem::take(&mut page.probe_seq);
+        if self.expired(now)
+            && !(self.rechecking == Some(seq)
+                && self.within_recheck(now)
+                && self.owner.as_ref() == Some(&page))
+        {
             self.reset();
             return;
         }
@@ -369,10 +389,15 @@ impl Session {
             return;
         }
         if self.owner.as_ref() != Some(&page) {
+            self.answered = None;
             self.cancel();
             self.repaint_due = true;
             self.owner = Some(page);
         }
+        if seq != 0 {
+            self.answered = Some(seq);
+        }
+        self.rechecking = None;
         self.deadline = Some(now + TIMEOUT);
     }
     fn push(&mut self, a: Action) {
@@ -610,7 +635,27 @@ impl Session {
 
     pub(crate) fn tick(&mut self, display: Option<Display>, now: Instant) -> Option<Value> {
         let display = display.filter(|d| d.readable && d.id >= 0);
-        if self.provider.is_some() || self.display != display || self.expired(now) {
+        if self.expired(now)
+            && self.within_recheck(now)
+            && self.display == display
+            && self.owner.is_some()
+            && !self.conflict
+            && self.rechecking.is_none()
+            && self.answered.is_some_and(|seq| seq != self.probe_seq)
+        {
+            // Keep the deadline expired. Require an exact response before
+            // the next tick, even if another probe goes out in the meantime.
+            if self.owner.as_ref().is_some_and(|page| page.action_receipts) && !self.scroll_pending
+            {
+                // A hit already sent to a worker may still be confirmed
+                // after the page check. Never requeue or resend the action.
+                self.clear_pending();
+            } else {
+                self.cancel();
+            }
+            self.rechecking = Some(self.probe_seq);
+            self.last_probe = None;
+        } else if self.provider.is_some() || self.display != display || self.expired(now) {
             self.reset();
             self.display = display;
             if display.is_some() {
@@ -635,7 +680,15 @@ impl Session {
             }
         }
         self.last_probe = Some(now);
-        Some(json!({"target":d.id,"challenge":self.challenge,"kind":"probe"}))
+        Some(
+            json!({"target":d.id,"challenge":self.challenge,"kind":"probe",
+            "probe_seq":self.next_probe_seq()}),
+        )
+    }
+
+    fn next_probe_seq(&mut self) -> u32 {
+        self.probe_seq = self.probe_seq.wrapping_add(1).max(1);
+        self.probe_seq
     }
 
     fn next_action(&mut self, target: i32, now: Instant) -> Option<Value> {
@@ -644,6 +697,9 @@ impl Session {
         let owner = self.owner.as_ref()?;
         let mut event = json!({"app":owner.app,"revision":owner.revision,"target":target,"challenge":self.challenge,
                 "seq":self.seq,"kind":a.kind,"x":a.x,"y":a.y});
+        if owner.action_receipts {
+            event["probe_seq"] = self.next_probe_seq().into();
+        }
         if let Some(ms) = a.held_ms {
             event["held_ms"] = ms.into();
         }

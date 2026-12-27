@@ -93,7 +93,7 @@ local function exercise(direct, receipts)
         route = route or page
         listeners["ifruit:handset_v1"]({
             app=route.app, target=route.target, revision=route.revision, challenge=route.challenge,
-            kind=kind, seq=seq, x=0.37, y=0.56, held_ms=duration,
+            kind=kind, seq=seq, probe_seq=seq+500, x=0.37, y=0.56, held_ms=duration,
         })
     end
     local function expect(n, expected)
@@ -127,6 +127,7 @@ local function exercise(direct, receipts)
     assert(page == original, "receiving input alone must not renew ownership")
     step(0.18) expect(1, "tap")
     assert((page ~= original) == (receipts == true))
+    if receipts then assert(page.probe_seq == seq+500) end
     assert(page.revision == original.revision and #confirmed == 0)
     active()
     host({t="ifruit_handled", app="sunshine", seq=0})

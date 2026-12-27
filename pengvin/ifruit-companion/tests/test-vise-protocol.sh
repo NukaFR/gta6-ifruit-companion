@@ -107,6 +107,25 @@ tap(6, nil, 2)
 assert(app.poll(77, "forecast") == nil)
 print("Unlisted app, target filtering, duplicate events, page changes and close passed")
 
+do
+    local slow = sdk().bind("example.slow")
+    slow.poll(77, "list")
+    local count = #sent
+    listener({target=77, challenge=6, kind="probe", probe_seq=41})
+    assert(#sent == count)
+    slow.poll(77, "list")
+    assert(sent[#sent].probe_seq == 41)
+    slow.poll(77, "detail")
+    assert(sent[#sent].probe_seq == nil, "page change repeated probe")
+    listener({target=77, challenge=6, kind="probe", probe_seq=42})
+    slow.close()
+    assert(not sent[#sent].open and sent[#sent].probe_seq == nil)
+    slow.poll(77, "list")
+    probe(77, 7)
+    slow.poll(77, "list")
+    assert(sent[#sent].open and sent[#sent].probe_seq == nil)
+    slow.close()
+end
 local menu = sdk().bind("example.library")
 local allowed = { up = true, down = true, accept = true, back = true, left = false }
 local function step(blocked, current, hit)

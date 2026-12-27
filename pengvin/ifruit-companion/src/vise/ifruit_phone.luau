@@ -49,7 +49,7 @@ function API.bind(name, options)
     local inbox, seq, age, reply = {}, 0, 0, false
     local repaint, restricted, paging, scrolling, adjusting = false, false, false, false, false
     local capturing = false
-    local scrollSeq = nil
+    local scrollSeq, probeSeq = nil, nil
     local function scrolled()
         if scrollSeq == nil then return end
         local id = scrollSeq
@@ -80,11 +80,13 @@ function API.bind(name, options)
                 swipe_values = adjusting,
                 settle_home_back = settleHomeBack,
                 action_receipts = actionReceipts or nil,
+                probe_seq = probeSeq,
             })
         end
     end
     local function close()
         scrollSeq = nil
+        probeSeq = nil
         if target >= 0 then report(false) end
         target, page, challenge, seq, reply = -1, nil, 0, 0, false
         repaint, restricted, paging, scrolling, adjusting = false, false, false, false, false
@@ -105,6 +107,7 @@ function API.bind(name, options)
                 challenge, seq = d.challenge, 0
                 table.clear(inbox)
             end
+            probeSeq = if type(d.probe_seq) == "number" then d.probe_seq else nil
             age, reply = 0, true
         elseif challenge ~= 0 and d.challenge == challenge and d.app == name
             and d.revision == revision and type(d.seq) == "number"
@@ -114,7 +117,10 @@ function API.bind(name, options)
                 and (not adjusting or not normalized(d.x) or not normalized(d.y)) then return end
             if d.kind == "scroll" and (not scrolling or type(d.rows) ~= "number"
                 or d.rows % 1 ~= 0 or d.rows == 0 or math.abs(d.rows) > 5) then return end
-            if not restricted or d.kind == "back" then table.insert(inbox, d) end
+            if not restricted or d.kind == "back" then
+                if actionReceipts and type(d.probe_seq) == "number" then probeSeq = d.probe_seq end
+                table.insert(inbox, d)
+            end
         end
     end
     pcall(vise.events.on, "ifruit:handset_v1", receive)
@@ -150,6 +156,7 @@ function API.bind(name, options)
         if reply or (actionReceipts and #inbox > 0) then
             reply = false
             report(true)
+            probeSeq = nil
         end
         if #inbox > 0 then
             local action = table.remove(inbox, 1)

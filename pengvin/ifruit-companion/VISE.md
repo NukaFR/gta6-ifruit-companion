@@ -44,6 +44,8 @@ For menus that share the game’s sprite limit, `phone.recent_probe and phone.re
 
 Only actions marked `true` in `allowed` can reach your menu. Omit `hit` to support just swipes and buttons. A hit test returns an allowed action and optionally an item ID. Leave gaps and disabled rows without a return value. Use the ID to select the visible row through the same validation and confirmation flow as a physical selection. Keep these controls local to the menu and leave shared keyboard and gamepad handlers unchanged.
 
+If the game stalls for 450 ms without a page update, the companion stops accepting input and drops pending gestures. The SDK can keep the same picture if it answers the outstanding check for the same page before the next tick and within another 200 ms. A different menu, revision or control layout needs a fresh picture. Keep calling `step` on each active tick even when the menu has nothing new to draw.
+
 ## Confirming a navigation sound
 
 If your menu redraws on a timer or handles input on a worker, pass `{action_receipts = true}` to `bind`. This turns off clicks inferred from page changes. For ordinary presses, `step` returns an optional fourth value, a function that confirms the action. Call it once when the menu accepts the hit, before publishing the next page or closing.

@@ -27,6 +27,7 @@ fn page(challenge: u32, revision: u32) -> Page {
         swipe_values: false,
         settle_home_back: false,
         action_receipts: false,
+        probe_seq: 0,
     }
 }
 
@@ -1011,4 +1012,111 @@ fn action_receipts_allow_two_slow_frames_only_while_the_same_page_is_live() {
         assert_eq!(confirm(&mut s), expected);
         assert_eq!(confirm(&mut s), None);
     }
+}
+
+fn slow_page() -> (Session, Page, Instant) {
+    let mut s = Session::default();
+    let start = Instant::now();
+    let poll = |s: &mut Session, at| {
+        let query = s.viewer_tick(Some(SCREEN), at, Some(true)).unwrap();
+        assert_eq!(query["kind"], "probe");
+        serde_json::from_value::<Page>(json!({"target": SCREEN.id,
+            "challenge": query["challenge"], "probe_seq": query["probe_seq"],
+            "app": "shop", "revision": 1, "open": true}))
+        .unwrap()
+    };
+    let first = poll(&mut s, start);
+    assert!(s.acknowledge(first, start));
+    let pending = poll(&mut s, start + PROBE);
+    (s, pending, start)
+}
+
+#[test]
+fn one_slow_frame_can_finish_the_outstanding_probe_but_cannot_replay_input() {
+    let (mut s, pending, start) = slow_page();
+    assert!(s.buttons(&[key(0x0d)], false));
+    s.touch(Some((0.2, 0.4, true)), None);
+    // The title pumps first. VISE polls the same page a few ms later.
+    let late = start + Duration::from_millis(503);
+    assert_eq!(probe(&mut s, SCREEN, late), pending.challenge);
+    assert!(!s.active() && s.queue.is_empty() && !s.touching());
+    assert!(!s.buttons(&[key(0x0d)], false));
+    assert!(!s.acknowledge(pending, late + Duration::from_millis(7)));
+    assert!(s.active() && !s.repaint_due);
+    assert!(
+        s.tick(Some(SCREEN), late + Duration::from_millis(9))
+            .is_none()
+    );
+    assert!(s.buttons(&[key(0x1b)], false));
+    s.queue.front_mut().unwrap().1 = late + Duration::from_millis(10);
+    assert_eq!(s.tick(Some(SCREEN), late + PROBE).unwrap()["kind"], "back");
+}
+
+#[test]
+fn delayed_probe_must_match_the_same_live_page_and_only_gets_one_tick() {
+    for change in [
+        "older", "newer", "missing", "app", "revision", "controls", "close", "timeout", "tick",
+    ] {
+        let (mut s, mut pending, start) = slow_page();
+        let late = start + TIMEOUT;
+        let challenge = pending.challenge;
+        assert_eq!(probe(&mut s, SCREEN, late), challenge);
+        let mut at = late + Duration::from_millis(3);
+        match change {
+            "older" => pending.probe_seq -= 1,
+            "newer" => pending.probe_seq += 1,
+            "missing" => pending.probe_seq = 0,
+            "app" => pending.app = "other".into(),
+            "revision" => pending.revision += 1,
+            "controls" => pending.back_only = true,
+            "close" => pending.open = false,
+            "timeout" => at = late + RECHECK,
+            "tick" => assert_ne!(probe(&mut s, SCREEN, at), challenge),
+            _ => unreachable!(),
+        }
+        s.acknowledge(pending, at);
+        assert!(!s.active() && s.owner.is_none(), "{change}");
+    }
+}
+
+#[test]
+fn answered_probes_and_changed_displays_do_not_receive_a_recheck() {
+    for answered in [true, false] {
+        let (mut s, pending, start) = slow_page();
+        let challenge = pending.challenge;
+        let mut screen = SCREEN;
+        if answered {
+            assert!(!s.acknowledge(pending, start + PROBE));
+        } else {
+            screen.generation += 1;
+        }
+        assert_ne!(probe(&mut s, screen, start + TIMEOUT + PROBE), challenge);
+        assert!(!s.active());
+    }
+}
+
+#[test]
+fn an_action_in_a_probe_slot_can_confirm_a_hit_after_a_slow_tick() {
+    let (mut s, mut page, start) = slow_page();
+    page.action_receipts = true;
+    let challenge = page.challenge;
+    let ready = start + PROBE;
+    assert!(s.acknowledge(page, ready));
+    assert!(s.buttons(&[key(0x0d)], false));
+    let sent = ready + Duration::from_millis(288);
+    s.queue.front_mut().unwrap().1 = sent - Duration::from_millis(257);
+    let action = s.tick(Some(SCREEN), sent).unwrap();
+    assert_eq!(action["kind"], "accept");
+    let late = sent + Duration::from_millis(211);
+    assert_eq!(probe(&mut s, SCREEN, late), challenge);
+    let confirm = |s: &mut Session| s.confirm_dispatch(SCREEN.id, challenge, 1, 1, late);
+    assert_eq!(confirm(&mut s), None);
+    let reply = serde_json::from_value::<Page>(json!({"target":SCREEN.id, "app":"shop",
+        "challenge":challenge,"revision":1,"open":true,"action_receipts":true,
+        "probe_seq":action["probe_seq"]}))
+    .unwrap();
+    assert!(!s.acknowledge(reply, late));
+    assert_eq!(confirm(&mut s), Some(Cue::Select));
+    assert_eq!(confirm(&mut s), None);
+    assert!(s.tick(Some(SCREEN), late).is_none());
 }
