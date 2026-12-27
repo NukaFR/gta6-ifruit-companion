@@ -43,7 +43,8 @@ function API.layout()
 end
 function API.bind(name, options)
     local tapSelect = type(options) == "table" and options.tap_select == true
-    local actionReceipts = type(options) == "table" and options.action_receipts == true
+    local pollReceipts = type(options) == "table" and options.poll_receipts == true
+    local actionReceipts = pollReceipts or (type(options) == "table" and options.action_receipts == true)
     local settleHomeBack = type(options) == "table" and options.settle_home_back == true
     local target, page, challenge, revision = -1, nil, 0, 0
     local inbox, seq, age, reply = {}, 0, 0, false
@@ -219,7 +220,14 @@ function API.bind(name, options)
         end
         return nil
     end
-    return { poll = poll, close = close, step = step, needs_paint = needs_paint,
+    -- Raw input users do their own hit testing. Keep the one-result poll
+    -- contract unless the caller opted into confirming its own dispatch.
+    local function pollConfirmed(...)
+        local action = poll(...)
+        if not action or action.kind == "scroll" then return action end
+        return action, confirmation(action)
+    end
+    return { poll = if pollReceipts then pollConfirmed else poll, close = close, step = step, needs_paint = needs_paint,
         recent_probe = recent_probe, scrolled = scrolled }
 end
 

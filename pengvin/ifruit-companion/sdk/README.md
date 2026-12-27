@@ -141,7 +141,9 @@ Use the new folder as the only copy of ViceNet in a separate profile with VISE a
 - Swipe vertically to change the highlighted conversation or scroll a thread. Use **Back** to return to the list, then again to close it.
 - Use ViceNet’s usual controls to compose, send, create groups and add or remove contacts. A tap on the draft or a blank area never presses Enter. Touch yields to local input and only acts on the current phone page.
 
-From the source checkout, replay the 2.2.40 phone screen and notifications with synthetic data. Run from this SDK directory with the Luau CLI and the pinned catalog available.
+With a companion that supports [raw input confirmations](../VISE.md#confirming-a-navigation-sound), the ViceNet worker returns a numeric ticket after it opens a conversation, changes the selection, scrolls or goes back. Only the current action can trigger a sound. A stale tap, a list refresh or a swipe at the end of a thread stays silent. Older companions still use page changes for feedback.
+
+From the source checkout, replay both phone screens and the 2.2.40 notifications with synthetic data. Run from this SDK directory with the Luau CLI and the pinned catalog available.
 
 ```sh
 IFRUIT_VICENET_CATALOG=/path/to/pengvin-community-mods IFRUIT_LUAU=/path/to/luau \

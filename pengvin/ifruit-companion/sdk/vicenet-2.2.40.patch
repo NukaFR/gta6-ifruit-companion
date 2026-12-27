@@ -1,8 +1,8 @@
 diff --git a/ViceNet/companion/ifruit_touch_test.go b/ViceNet/companion/ifruit_touch_test.go
-index 323459c..278a914 100644
+index 1442d6f..89f2e14 100644
 --- a/ViceNet/companion/ifruit_touch_test.go
 +++ b/ViceNet/companion/ifruit_touch_test.go
-@@ -289,2 +289,18 @@ func TestIFruitRetireAndReopen(t *testing.T) {
+@@ -329,2 +329,18 @@ func TestIFruitRetireAndReopen(t *testing.T) {
  	}
  }
 +
@@ -63,10 +63,10 @@ index 286f81b..2068ea4 100644
  }
  }  // namespace backgun
 diff --git a/port/ifruit_touch_host_test.cpp b/port/ifruit_touch_host_test.cpp
-index 6f8737b..6bd1312 100644
+index 61899ba..6e790ad 100644
 --- a/port/ifruit_touch_host_test.cpp
 +++ b/port/ifruit_touch_host_test.cpp
-@@ -30,4 +30,6 @@ int main() {
+@@ -44,4 +44,6 @@ int main() {
      g_pipe=reinterpret_cast<HANDLE>(1);
      assert(!busFind());
 +    assert(backgun::seenOnPlayer(Entity{}) == 0);
@@ -74,21 +74,21 @@ index 6f8737b..6bd1312 100644
      busPoll(10000);
      assert(probes == 0 && locks == 0);
 diff --git a/port/vicenet.cpp b/port/vicenet.cpp
-index 36f6af6..231ec37 100644
+index 36f6af6..9cc94b9 100644
 --- a/port/vicenet.cpp
 +++ b/port/vicenet.cpp
 @@ -13,4 +13,5 @@
- 
+
  #define VICEHOOK_BUILDING 1  // the ViceHook-style functions are ours (on VISE), not imported
 +#include "ifruit_touch.hpp"
  #include "natives.h"
  #include "vise.h"
 @@ -21,4 +22,5 @@
  #define VN_VERSION "2.2.40-pengvin.1"
- 
+
 +extern bool g_pausePage;
  namespace {
- 
+
 @@ -364,4 +366,6 @@ void OnKeyboard(DWORD key, WORD, BYTE scanCode, BOOL, BOOL isWithAlt, BOOL wasDo
  // ---------------------------------------------------------------- pipe to ViceNet.exe
  HANDLE g_pipe = INVALID_HANDLE_VALUE;
@@ -227,13 +227,36 @@ index 36f6af6..231ec37 100644
 +    local it = { k = f[1] or "", a = f[2] or "", b = f[3] or "", c = f[4] or "", role = f[5] or "", mgr = f[6] == "1", touchable = f[7] == "1" }
      if it.k == "i" then v.thread = true end
      if it.k == "g" then v.glass = it else table.insert(v.items, it) end
-@@ -10688,4 +10732,5 @@ void handleLine(char* line) {
+@@ -10618,4 +10662,15 @@ void appPoll() {
+ }
+
++// Relay only a positive, canonical JSON integer to the owning script.
++void emitPhoneTicket(const vise_host_api_v1* host, ifruit::View body) {
++    constexpr size_t size = offsetof(vise_host_api_v1, emit_event) + sizeof(host->emit_event);
++    if (!host || host->abi_minor < 3 || host->size < size || !host->emit_event) return;
++    auto rest = body;
++    uint32_t ticket = 0;
++    if (!ifruit::number(rest, ticket) || !ticket || !rest.empty()) return;
++    static constexpr char topic[] = "ifruit_vicenet_applied";
++    host->emit_event(host->ctx, {topic, sizeof(topic) - 1}, {body.data(), body.size()}, VISE_EVENT_EMIT_EXCLUDE_SELF);
++}
++
+ void handleLine(char* line) {
+     char* s = line;
+@@ -10688,4 +10743,5 @@ void handleLine(char* line) {
          if (on || !g_capturePendingUntil || nowMs() > g_capturePendingUntil) g_capture = on;
          if (on) g_capturePendingUntil = 0;
 +        else if (!g_capture) g_phoneTouch = {};
      } else if (sstarts(cmd, "PREL")) {  // (2.1.39) a partner group learned before: PREL <model> <rel>
          uint64_t m = uint64_t(parseI(nextField(s)));
-@@ -11509,4 +11554,21 @@ bool ready = false;
+@@ -11421,4 +11477,6 @@ void handleLine(char* line) {
+     } else if (sstarts(cmd, "APPSET")) {
+         appStore(false, s);
++    } else if (ifruit::View(cmd) == "IFRUITACK") {
++        emitPhoneTicket(g_host, s);
+     } else if (sstarts(cmd, "APPPHONE")) {
+         appStore(true, s);
+@@ -11509,4 +11567,23 @@ bool ready = false;
  // no TALK prompt, no menu polling, no lip-sync lines.
  int32_t g_lastGT = -1; int g_gtSame; bool g_quiet, g_phoneOut; uint64_t g_phoneCheckAt;
 +// Never translate touches into title input or mix them with a keyboard or
@@ -249,13 +272,15 @@ index 36f6af6..231ec37 100644
 +    if (!touch.key) return;
 +    Out& o = g_out; o.reset();
 +    o.ch('{'); o.key("t"); o.str("phone_touch"); o.ki("rev", touch.rev);
-+    o.key("k"); o.str(touch.key); o.ki("row", touch.row); o.ch('}');
++    o.key("k"); o.str(touch.key); o.ki("row", touch.row);
++    if (touch.ticket) o.ki("ticket", touch.ticket);
++    o.ch('}');
 +    sendLine();
 +}
 +
  void quietSense(uint64_t now) {
      if (nativeOk(N_GAME_TIMER)) {
-@@ -11877,6 +11939,8 @@ void frameTick() {
+@@ -11877,6 +11954,8 @@ void frameTick() {
              __atomic_store_n(&g_keyTail, t, __ATOMIC_RELEASE);
          } else {
 +            const auto beforeKeys = __atomic_load_n(&g_keyTail, __ATOMIC_RELAXED);
@@ -265,7 +290,7 @@ index 36f6af6..231ec37 100644
 +            phoneTouchTick(beforeKeys, pad);
              padPttTick(now, g_quiet);
              ready = worldReady(now);
-@@ -12470,7 +12534,14 @@ extern "C" vise_status_t VISE_CALL vicenet_vise_init(const vise_host_api_v1* hos
+@@ -12470,7 +12549,14 @@ extern "C" vise_status_t VISE_CALL vicenet_vise_init(const vise_host_api_v1* hos
      crumbInit();
      uiWriteScript();
 -    appWriteScript();
@@ -281,7 +306,7 @@ index 36f6af6..231ec37 100644
 +    appWriteScript();
      hostLog("ViceNet " VN_VERSION ": loaded on PengVIn");
      hostLog(("ViceNet: the companion socket is " + vn::g_companion.socketPath()).c_str());
-@@ -12486,4 +12557,6 @@ extern "C" void VISE_CALL vicenet_vise_shutdown(const vise_host_api_v1* host) {
+@@ -12486,4 +12572,6 @@ extern "C" void VISE_CALL vicenet_vise_shutdown(const vise_host_api_v1* host) {
      g_crumb[0] = 0;  // (2.1.37) a clean exit: whatever native was last isn't the culprit of anything
      if (host && vise_handle_valid(g_tickHandle)) host->unregister_tick(host->ctx, g_tickHandle);
 +    if (host && vise_handle_valid(g_touchSub)) host->unsubscribe_event(host->ctx, g_touchSub);

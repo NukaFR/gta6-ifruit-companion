@@ -71,10 +71,10 @@ index d413428..c0a3c93 100644
  		}
 diff --git a/ViceNet/companion/ifruit_touch.go b/ViceNet/companion/ifruit_touch.go
 new file mode 100644
-index 0000000..5707a86
+index 0000000..3f6f468
 --- /dev/null
 +++ b/ViceNet/companion/ifruit_touch.go
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,243 @@
 +package main
 +
 +import (
@@ -184,9 +184,10 @@ index 0000000..5707a86
 +// never simulates Enter, which could send a keyboard draft or save an edit.
 +func onPhoneTouch(in gameLine) {
 +	var t struct {
-+		Rev int    `json:"rev"`
-+		K   string `json:"k"`
-+		Row *int   `json:"row"`
++		Rev    int    `json:"rev"`
++		K      string `json:"k"`
++		Row    *int   `json:"row"`
++		Ticket int32  `json:"ticket"`
 +	}
 +	if !in.freshTouch() || json.Unmarshal(in.data, &t) != nil || t.Row == nil || t.Rev < 1 {
 +		return
@@ -205,6 +206,12 @@ index 0000000..5707a86
 +		return
 +	}
 +
++	// Keep gameplay commands ahead of optional sound feedback.
++	confirm := func() {
++		if t.Ticket > 0 && cap(cmdCh)-len(cmdCh) > 8 {
++			sendCmd("IFRUITACK", fmt.Sprint(t.Ticket))
++		}
++	}
 +	var read string
 +	uiMu.Lock()
 +	defer func() {
@@ -228,6 +235,7 @@ index 0000000..5707a86
 +	case pgPhone:
 +		if t.K == "back" && !phoneArchived {
 +			closeMenuLocked()
++			confirm()
 +			return
 +		}
 +		rows := phoneList()
@@ -235,6 +243,7 @@ index 0000000..5707a86
 +			return
 +		}
 +		if !v.matches(rows) {
++			t.Ticket = 0
 +			// A new message may move a contact. Refresh instead of guessing.
 +			phoneRows = rows
 +			if cursor[pgPhone] >= len(rows) {
@@ -301,15 +310,20 @@ index 0000000..5707a86
 +	default:
 +		return
 +	}
++	// The original snapshot still matches at a scroll limit or on a
++	// one-row list. Do not click for those no-ops or a refreshed list.
++	if !v.current() {
++		confirm()
++	}
 +	retireTileLocked()
 +	uiDirty()
 +}
 diff --git a/ViceNet/companion/ifruit_touch_test.go b/ViceNet/companion/ifruit_touch_test.go
 new file mode 100644
-index 0000000..323459c
+index 0000000..1442d6f
 --- /dev/null
 +++ b/ViceNet/companion/ifruit_touch_test.go
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,330 @@
 +package main
 +
 +import (
@@ -444,6 +458,46 @@ index 0000000..323459c
 +	handleGameLine(gameLine{data: []byte(`{"t":"phone_pad","k":"down"}`)})
 +	if cursor[pgPhone] != 1 {
 +		t.Fatal("ordinary controller input required a handset session")
++	}
++}
++
++func TestIFruitWorkerReceipts(t *testing.T) {
++	touchFixture(t)
++	press := func(rev int, key string, row int) {
++		data := []byte(fmt.Sprintf(`{"t":"phone_touch","rev":%d,"k":%q,"row":%d,"ticket":37}`, rev, key, row))
++		handleGameLine(incomingGameLine(data, make(chan struct{})))
++	}
++	expect := func() {
++		t.Helper()
++		if len(cmdCh) != 1 || <-cmdCh != "IFRUITACK\t37" {
++			t.Fatal("expected only the accepted action ticket")
++		}
++	}
++	rev := touchFrame(t, "list")
++	press(rev, "row", 4)
++	press(rev, "row", 2)
++	press(rev, "back", 0) // stale
++	expect()
++	press(touchFrame(t, "thread"), "down", 0) // already at bottom
++	press(touchFrame(t, "thread"), "up", 0)
++	expect()
++	press(touchFrame(t, "thread"), "back", 0)
++	expect()
++	press(touchFrame(t, "list"), "back", 0)
++	if len(cmdCh) != 2 || <-cmdCh != "CAPTURE\t0" {
++		t.Fatal("local controls must be restored first")
++	}
++	expect()
++}
++
++func TestIFruitBusyCommandQueue(t *testing.T) {
++	touchFixture(t)
++	rev := touchFrame(t, "list")
++	cmdCh = make(chan string, 1)
++	data := []byte(fmt.Sprintf(`{"t":"phone_touch","rev":%d,"k":"back","row":0,"ticket":51}`, rev))
++	handleGameLine(incomingGameLine(data, make(chan struct{})))
++	if menuOpen || len(cmdCh) != 1 || <-cmdCh != "CAPTURE\t0" {
++		t.Fatal("a sound must never displace the release command")
 +	}
 +}
 +
@@ -705,10 +759,10 @@ index 9c149f0..3566c4e 100644
  	if menuOpen && cur() == pgForm {
 diff --git a/port/ifruit_touch.hpp b/port/ifruit_touch.hpp
 new file mode 100644
-index 0000000..005f6aa
+index 0000000..24cc6eb
 --- /dev/null
 +++ b/port/ifruit_touch.hpp
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,113 @@
 +#pragma once
 +
 +#include <charconv>
@@ -719,7 +773,7 @@ index 0000000..005f6aa
 +using View = std::string_view;
 +struct Action {
 +    const char* key = nullptr; // only a literal from the allowlist below
-+    uint32_t rev = 0, row = 0;
++    uint32_t rev = 0, row = 0, ticket = 0;
 +};
 +
 +inline bool consume(View& text, View prefix) {
@@ -738,19 +792,21 @@ index 0000000..005f6aa
 +    return true;
 +}
 +
-+// VISE Luau serializes integer fields in compact JSON. Accept these three
-+// fields in any order, without extra data, repeated keys or command strings.
++// VISE Luau serializes integer fields in compact JSON. The optional fourth
++// field identifies a callback. Never accept extra data or command strings.
 +inline Action decode(View json) {
 +    if (json.size() > 96 || !consume(json, "{")) return {};
 +    Action action;
 +    bool hasRow = false;
-+    for (int i = 0; i < 3; ++i) {
++    for (int i = 0; i < 4 && json != "}"; ++i) {
 +        if (i && !consume(json, ",")) return {};
 +        if (!action.rev && consume(json, "\"rev\":")) {
 +            if (!number(json, action.rev) || !action.rev) return {};
 +        } else if (!hasRow && consume(json, "\"row\":")) {
 +            if (!number(json, action.row)) return {};
 +            hasRow = true;
++        } else if (!action.ticket && consume(json, "\"ticket\":")) {
++            if (!number(json, action.ticket) || !action.ticket) return {};
 +        } else if (!action.key && consume(json, "\"k\":")) {
 +            if (consume(json, "\"up\"")) action.key = "up";
 +            else if (consume(json, "\"down\"")) action.key = "down";
@@ -822,10 +878,10 @@ index 0000000..005f6aa
 +} // namespace ifruit
 diff --git a/port/ifruit_touch_host_test.cpp b/port/ifruit_touch_host_test.cpp
 new file mode 100644
-index 0000000..6f8737b
+index 0000000..61899ba
 --- /dev/null
 +++ b/port/ifruit_touch_host_test.cpp
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,69 @@
 +#include <cassert>
 +#include <string>
 +#include "vicenet.cpp"
@@ -855,6 +911,20 @@ index 0000000..6f8737b
 +    auto tick=[](bool pad=false) {
 +        phoneTouchTick(0, pad || phonePadTick(testNow));
 +    };
++    vise_host_api_v1 api{};
++    api.size = sizeof(api);
++    api.abi_minor = 3;
++    api.emit_event = [](void*, vise_str_view_t topic, vise_str_view_t body, uint32_t) {
++        assert(ifruit::View(topic.data, topic.len) == "ifruit_vicenet_applied");
++        sent.append(body.data, body.len);
++        return VISE_OK;
++    };
++    for (auto data : {"", "01", "0", "37\t2", "2147483648", "37x"})
++        emitPhoneTicket(&api, data);
++    assert(sent.empty());
++    emitPhoneTicket(&api, "37");
++    assert(sent == "37");
++    sent.clear();
 +    g_pipe=reinterpret_cast<HANDLE>(1);
 +    assert(!busFind());
 +    busPoll(10000);
@@ -866,6 +936,9 @@ index 0000000..6f8737b
 +    tick(); fire(); tick();
 +    assert(sent == "{\"t\":\"phone_touch\",\"rev\":42,\"k\":\"row\",\"row\":1}\n");
 +    sent.clear(); tick();
++    fire(R"({"ticket":37,"k":"back","rev":42,"row":0})"); tick();
++    assert(sent == "{\"t\":\"phone_touch\",\"rev\":42,\"k\":\"back\",\"row\":0,\"ticket\":37}\n");
++    sent.clear();
 +    fire(); held=0x2E; tick(); held=0;
 +    fire(); g_keyHead=1; tick(); g_keyHead=0;
 +    fire(); tick(true);
@@ -880,10 +953,10 @@ index 0000000..6f8737b
 +}
 diff --git a/port/ifruit_touch_test.cpp b/port/ifruit_touch_test.cpp
 new file mode 100644
-index 0000000..bbd1900
+index 0000000..a8a25dd
 --- /dev/null
 +++ b/port/ifruit_touch_test.cpp
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,78 @@
 +#include "ifruit_touch.hpp"
 +#include <cassert>
 +#include <initializer_list>
@@ -918,6 +991,11 @@ index 0000000..bbd1900
 +                      R"({"k":"row","rev":42,"row":3,"message":"never forward"})"})
 +        expectBlocked(json);
 +
++    expectBlocked(R"({"k":"back","rev":42,"row":0,"ticket":0})");
++    expectBlocked(R"({"k":"back","rev":42,"row":0,"ticket":1,"ticket":2})");
++    expectBlocked(R"({"k":"back","rev":42,"row":0,"ticket":2147483648})");
++    gate.submit(R"({"k":"back","rev":42,"row":0,"ticket":37})", 20);
++    assert(gate.take(21, true, false).key);
 +    gate.submit(row, 100);
 +    gate.publish(list);
 +    auto item = gate.take(115, true, false);
@@ -958,7 +1036,7 @@ index 0000000..bbd1900
 +    assert(!gate.take(206, true, false).key);
 +}
 diff --git a/port/vicenet.cpp b/port/vicenet.cpp
-index 9b99aef..b57f6d5 100644
+index 9b99aef..1e6de9c 100644
 --- a/port/vicenet.cpp
 +++ b/port/vicenet.cpp
 @@ -13,4 +13,5 @@
@@ -1062,13 +1140,36 @@ index 9b99aef..b57f6d5 100644
 +    local it = { k = f[1] or "", a = f[2] or "", b = f[3] or "", c = f[4] or "", role = f[5] or "", mgr = f[6] == "1", touchable = f[7] == "1" }
      if it.k == "i" then v.thread = true end
      if it.k == "g" then v.glass = it else table.insert(v.items, it) end
-@@ -9360,4 +9390,5 @@ void handleLine(char* line) {
+@@ -9290,4 +9320,15 @@ void appPoll() {
+ }
+
++// Relay only a positive, canonical JSON integer to the owning script.
++void emitPhoneTicket(const vise_host_api_v1* host, ifruit::View body) {
++    constexpr size_t size = offsetof(vise_host_api_v1, emit_event) + sizeof(host->emit_event);
++    if (!host || host->abi_minor < 3 || host->size < size || !host->emit_event) return;
++    auto rest = body;
++    uint32_t ticket = 0;
++    if (!ifruit::number(rest, ticket) || !ticket || !rest.empty()) return;
++    static constexpr char topic[] = "ifruit_vicenet_applied";
++    host->emit_event(host->ctx, {topic, sizeof(topic) - 1}, {body.data(), body.size()}, VISE_EVENT_EMIT_EXCLUDE_SELF);
++}
++
+ void handleLine(char* line) {
+     char* s = line;
+@@ -9360,4 +9401,5 @@ void handleLine(char* line) {
          if (on || !g_capturePendingUntil || nowMs() > g_capturePendingUntil) g_capture = on;
          if (on) g_capturePendingUntil = 0;
 +        else if (!g_capture) g_phoneTouch = {};
      } else if (sstarts(cmd, "PREL")) {  // (2.1.39) a partner group learned before: PREL <model> <rel>
          uint64_t m = uint64_t(parseI(nextField(s)));
-@@ -10097,4 +10128,21 @@ bool ready = false;
+@@ -10009,4 +10051,6 @@ void handleLine(char* line) {
+     } else if (sstarts(cmd, "APPSET")) {
+         appStore(false, s);
++    } else if (ifruit::View(cmd) == "IFRUITACK") {
++        emitPhoneTicket(g_host, s);
+     } else if (sstarts(cmd, "APPPHONE")) {
+         appStore(true, s);
+@@ -10097,4 +10141,23 @@ bool ready = false;
  // no TALK prompt, no menu polling, no lip-sync lines.
  int32_t g_lastGT = -1; int g_gtSame; bool g_quiet, g_phoneOut; uint64_t g_phoneCheckAt;
 +// Never translate touches into title input or mix them with a keyboard or
@@ -1084,13 +1185,15 @@ index 9b99aef..b57f6d5 100644
 +    if (!touch.key) return;
 +    Out& o = g_out; o.reset();
 +    o.ch('{'); o.key("t"); o.str("phone_touch"); o.ki("rev", touch.rev);
-+    o.key("k"); o.str(touch.key); o.ki("row", touch.row); o.ch('}');
++    o.key("k"); o.str(touch.key); o.ki("row", touch.row);
++    if (touch.ticket) o.ki("ticket", touch.ticket);
++    o.ch('}');
 +    sendLine();
 +}
 +
  void quietSense(uint64_t now) {
      if (nativeOk(N_GAME_TIMER)) {
-@@ -10425,6 +10473,8 @@ void frameTick() {
+@@ -10425,6 +10488,8 @@ void frameTick() {
              __atomic_store_n(&g_keyTail, t, __ATOMIC_RELEASE);
          } else {
 +            const auto beforeKeys = __atomic_load_n(&g_keyTail, __ATOMIC_RELAXED);
@@ -1100,7 +1203,7 @@ index 9b99aef..b57f6d5 100644
 +            phoneTouchTick(beforeKeys, pad);
              padPttTick(now, g_quiet);
              ready = worldReady(now);
-@@ -11010,7 +11060,14 @@ extern "C" vise_status_t VISE_CALL vicenet_vise_init(const vise_host_api_v1* hos
+@@ -11010,7 +11075,14 @@ extern "C" vise_status_t VISE_CALL vicenet_vise_init(const vise_host_api_v1* hos
      crumbInit();
      uiWriteScript();
 -    appWriteScript();
@@ -1116,7 +1219,7 @@ index 9b99aef..b57f6d5 100644
 +    appWriteScript();
      hostLog("ViceNet " VN_VERSION ": loaded on PengVIn");
      hostLog(("ViceNet: the companion socket is " + vn::g_companion.socketPath()).c_str());
-@@ -11025,4 +11082,6 @@ extern "C" void VISE_CALL vicenet_vise_shutdown(const vise_host_api_v1* host) {
+@@ -11025,4 +11097,6 @@ extern "C" void VISE_CALL vicenet_vise_shutdown(const vise_host_api_v1* host) {
      g_crumb[0] = 0;  // (2.1.37) a clean exit: whatever native was last isn't the culprit of anything
      if (host && vise_handle_valid(g_tickHandle)) host->unregister_tick(host->ctx, g_tickHandle);
 +    if (host && vise_handle_valid(g_touchSub)) host->unsubscribe_event(host->ctx, g_touchSub);
@@ -1124,7 +1227,7 @@ index 9b99aef..b57f6d5 100644
      pauseEntryUnregister(host);
      closePipe();
 diff --git a/scripts/lib/vicenet_phone_screen.luau b/scripts/lib/vicenet_phone_screen.luau
-index 26feb8f..cd5d5fc 100644
+index 26feb8f..8378809 100644
 --- a/scripts/lib/vicenet_phone_screen.luau
 +++ b/scripts/lib/vicenet_phone_screen.luau
 @@ -199,5 +199,5 @@ end
@@ -1140,16 +1243,34 @@ index 26feb8f..cd5d5fc 100644
 +            if it.touchable == true then bands[#bands].contact = i end
              local badge = tonumber(it.c) or 0
              local sum = 0
-@@ -591,4 +592,18 @@ function Screen.new(log: (string) -> ()): any
+@@ -581,4 +582,6 @@ Screen.paint = paint
+ -- ---------------------------------------------------------- the display
+
++-- Unique across page changes, even when the handset sequence restarts.
++local nextTicket = 0
+ function Screen.new(log: (string) -> ()): any
+     local self: any = {}
+@@ -591,4 +594,29 @@ function Screen.new(log: (string) -> ()): any
      local back: number? = nil
      local my_frame = -2
-+    local bound, touch = pcall(function() return require("ifruit_phone").bind("vicenet", {settle_home_back = true}) end)
++    local pending, confirm = nil, nil
++    local bound, touch = pcall(function()
++        local sdk = require("ifruit_phone")
++        local receipts = pcall(vise.events.on, "ifruit_vicenet_applied", function(ticket)
++            if ticket ~= pending or not confirm then return end
++            local accepted = confirm
++            pending, confirm = nil, nil
++            accepted()
++        end)
++        return sdk.bind("vicenet", {settle_home_back = true, poll_receipts = receipts})
++    end)
 +    if not bound or type(touch) ~= "table" or type(touch.poll) ~= "function"
 +        or type(touch.close) ~= "function" then touch = nil end
 +    local verified, attached, paintFailed = false, false, false
 +    local drawnRev: number? = nil
 +    local sentRev: number? = nil
 +    local function release()
++        pending, confirm = nil, nil
 +        -- Revoke a press still waiting for the native script tick.
 +        if sentRev then
 +            pcall(vise.events.emit, "ifruit_vicenet_touch", { rev = sentRev, k = "cancel", row = 0 })
@@ -1159,14 +1280,14 @@ index 26feb8f..cd5d5fc 100644
 +    end
 
      local function once(key: string, msg: string)
-@@ -627,5 +642,5 @@ function Screen.new(log: (string) -> ()): any
+@@ -627,5 +655,5 @@ function Screen.new(log: (string) -> ()): any
      end
      local function put(e: any, id: number)
 -        call("GRAPHICS::_UPDATE_RENDER_TARGET_ON_ENTITY", "h,i32,i32->i32", e, 0, id)
 +        attached = call("GRAPHICS::_UPDATE_RENDER_TARGET_ON_ENTITY", "h,i32,i32->i32", e, 0, id)
      end
 
-@@ -698,6 +713,49 @@ function Screen.new(log: (string) -> ()): any
+@@ -698,6 +726,54 @@ function Screen.new(log: (string) -> ()): any
      end
 
 +    -- Only the attached, finished page can publish navigation. The folder can
@@ -1190,7 +1311,7 @@ index 26feb8f..cd5d5fc 100644
 +            return
 +        end
 +
-+        local a = touch.poll(rt, shown, mode == "back")
++        local a, acknowledge = touch.poll(rt, shown, mode == "back")
 +        if not a then return end
 +        local k, row = a.kind, 0
 +        if k == "tap" and mode == "list" then
@@ -1208,7 +1329,12 @@ index 26feb8f..cd5d5fc 100644
 +        end
 +        -- Never forward generic Select. It could send a draft in a thread.
 +        sentRev = rev
-+        pcall(vise.events.emit, "ifruit_vicenet_touch", { rev = rev, k = k, row = row })
++        pending, confirm = nil, nil
++        if type(acknowledge) == "function" then
++            nextTicket = nextTicket % 2147483647 + 1
++            pending, confirm = nextTicket, acknowledge
++        end
++        pcall(vise.events.emit, "ifruit_vicenet_touch", { rev = rev, k = k, row = row, ticket = pending })
 +    end
 +
      -- gives the phone its own display back
@@ -1216,26 +1342,26 @@ index 26feb8f..cd5d5fc 100644
 +        release()
          if on ~= nil and was > 0 and exists(on) then
              put(on, was)
-@@ -707,4 +765,5 @@ function Screen.new(log: (string) -> ()): any
+@@ -707,4 +783,5 @@ function Screen.new(log: (string) -> ()): any
          end
          rt, on, was, frames = -1, nil, -1, 0
 +        verified, attached, paintFailed, drawnRev = false, false, false, nil
          shown, top_row = nil, 1
          bands, todo, seen, again = {}, {}, {}, 1
-@@ -738,4 +797,6 @@ function Screen.new(log: (string) -> ()): any
+@@ -738,4 +815,6 @@ function Screen.new(log: (string) -> ()): any
          -- so what it reads back is only logged, never a reason to leave.
          if on ~= nil and on ~= e then -- another handset: it gets the page at once
 +            release()
 +            verified, attached = false, false
              on = nil
              put_at = -100
-@@ -779,4 +840,5 @@ function Screen.new(log: (string) -> ()): any
+@@ -779,4 +858,5 @@ function Screen.new(log: (string) -> ()): any
                  shown, top_row = v, first :: any
                  take(o :: any)
 +                drawnRev = v.rev
              else
                  okd = false
-@@ -789,7 +851,9 @@ function Screen.new(log: (string) -> ()): any
+@@ -789,7 +869,9 @@ function Screen.new(log: (string) -> ()): any
                  back = if ok and type(id) == "number" then id else 0
              end
 -            call("HUD::SET_TEXT_RENDER_ID", "i32->", rt)
@@ -1247,7 +1373,7 @@ index 26feb8f..cd5d5fc 100644
 +            if not set or not restored then paintFailed = true end
              if not ok then
                  okd = false
-@@ -805,4 +869,5 @@ function Screen.new(log: (string) -> ()): any
+@@ -805,4 +887,5 @@ function Screen.new(log: (string) -> ()): any
              return false
          end
 +        if touch and not pcall(navigate, e, v) then release(); touch = nil end
@@ -1255,16 +1381,17 @@ index 26feb8f..cd5d5fc 100644
      end
 diff --git a/tests/phone_touch.luau b/tests/phone_touch.luau
 new file mode 100644
-index 0000000..35d34e8
+index 0000000..1c40ad7
 --- /dev/null
 +++ b/tests/phone_touch.luau
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,245 @@
 +-- Assemble the two placeholders below with ifruit_phone.luau and the actual
 +-- vicenet_phone_screen.luau. This uses fake game APIs and no companion server.
 +local surface, entity, overlay, fail, skipped = 19, "handset", false, false, false
 +local badTarget = false
 +local page, receiver, sent = nil, nil, {}
 +local cancelled = nil
++local applied, receipts = nil, {}
 +local function native(h, _, _, _, target)
 +    if h == "PLAYER::PLAYER_PED_ID" then return "ped" end
 +    if h == "ENTITY::DOES_ENTITY_EXIST" then return true end
@@ -1291,9 +1418,12 @@ index 0000000..35d34e8
 +    gameui={phone={screen_state=function() return {native_overlay_busy=overlay} end}},
 +    ui={viewport_size=function() return 1920, 1080 end},
 +    events={
-+        on=function(t, f) if t == "ifruit:handset_v1" then receiver = f end end,
++        on=function(t, f) if t == "ifruit:handset_v1" then receiver = f
++            elseif t == "ifruit_vicenet_applied" then applied = f end end,
 +        emit=function(t, e)
-+            if t == "ifruit:page_v1" then page = e end
++            if t == "ifruit:page_v1" then
++                if e.action_seq then table.insert(receipts, e) else page = e end
++            end
 +            if t == "ifruit_vicenet_touch" then
 +                if e.k=="cancel" then cancelled=e else table.insert(sent, e) end
 +            end
@@ -1350,7 +1480,9 @@ index 0000000..35d34e8
 +    assert(#sent == 1, "expected one navigation event")
 +    local e=table.remove(sent, 1)
 +    assert(e.rev==v.rev and e.k==k and e.row==(row or 0))
-+    for key in e do assert(key=="rev" or key=="k" or key=="row") end
++    for key in e do assert(key=="rev" or key=="k" or key=="row" or key=="ticket") end
++    assert(page.action_receipts and applied and e.ticket, "worker confirmation missing")
++    return e.ticket
 +end
 +local function ignored(k, x, y, held)
 +    queue(k, x, y, held)
@@ -1372,7 +1504,13 @@ index 0000000..35d34e8
 +ignored("tap", 150, 170, 900)
 +queue("tap", 150, 440)
 +tick()
-+check("row", 3)
++local first=check("row", 3)
++assert(#receipts==0)
++applied(first+1)
++assert(#receipts==0)
++applied(first)
++applied(first)
++assert(#receipts==1 and receipts[1].action_seq==seq and receipts[1].revision==page.revision)
 +ready()
 +queue("tap", 150, 170)
 +v=contacts(11, 10)
@@ -1387,13 +1525,15 @@ index 0000000..35d34e8
 +ready()
 +queue("down")
 +tick()
-+check("down")
++local lost=check("down")
 +ready()
 +queue("up")
 +overlay=true
 +tick()
 +assert(#sent==0 and not page.open)
 +assert(cancelled and cancelled.rev==11 and cancelled.row==0)
++applied(lost)
++assert(#receipts==1)
 +cancelled=nil
 +tick()
 +assert(cancelled==nil)
@@ -1427,7 +1567,12 @@ index 0000000..35d34e8
 +ready()
 +queue("back")
 +tick()
-+check("back")
++local returned=check("back")
++applied(lost)
++assert(#receipts==1)
++tick(2)
++applied(returned)
++assert(#receipts==2 and receipts[2].action_seq==seq and receipts[2].challenge==62)
 +v=contacts(15, 1)
 +v.touchMode="back"
 +ready()
@@ -1465,6 +1610,19 @@ index 0000000..35d34e8
 +v=contacts(18, 1)
 +assert(not screen.tick(.016, v) and not page.open and #sent==0)
 +fail=false
++-- A missing result subscription keeps the original redraw-based protocol.
++vise.events.on=function(t, f)
++    if t=="ifruit_vicenet_applied" then error("subscription unavailable") end
++    if t=="ifruit:handset_v1" then receiver=f end
++end
++screen=screenModule().new(noop)
++ready()
++assert(not page.action_receipts)
++queue("back")
++tick()
++assert(#sent==1 and sent[1].k=="back" and not sent[1].ticket)
++table.clear(sent)
++screen.close()
 +installed=false
 +receiver=nil
 +screen=screenModule().new(noop)
