@@ -19,6 +19,7 @@ mod trailer;
 mod trap;
 mod trap_offer;
 mod trap_ring;
+mod vicenet;
 pub(crate) use notice::Notices;
 pub(crate) use session::{CatalogBox, Page, Session};
 pub(crate) use standby::Actions;
@@ -136,6 +137,9 @@ fn overlays(mods: &Path, stage: &Path) -> Vec<(&'static str, String)> {
         }
         Some(input.replace("\r\n", "\n"))
     };
+    if let Some(ui) = original("vicenet", vicenet::PATH).and_then(|s| vicenet::adapt(&s)) {
+        files.push((vicenet::PATH, ui));
+    }
     if let Some(mail) = marv::overlays(|path| original("real-garages-vi", path)) {
         files.extend(mail);
     }
@@ -339,6 +343,7 @@ fn remove_stage(temp: &Path) {
         return;
     }
     let extra = [
+        vicenet::PATH,
         "lib/ifruit_phone.luau",
         "helpme.luau",
         "vise_phone_folder.luau",
@@ -391,6 +396,7 @@ mod tests {
             fs::create_dir_all(dir.join("lib")).unwrap();
             fs::write(dir.join("lib/ifruit_phone.luau"), MODULE).unwrap();
             fs::write(dir.join("palmshift_rt.luau"), "test").unwrap();
+            fs::write(dir.join(vicenet::PATH), "test").unwrap();
             for file in marv::OUTPUTS {
                 fs::write(dir.join(file), "test").unwrap();
             }
@@ -407,6 +413,7 @@ mod tests {
         for dir in [&outside, &live, &unknown] {
             assert!(dir.join("lib/ifruit_phone.luau").is_file());
             assert!(dir.join("palmshift_rt.luau").is_file());
+            assert!(dir.join(vicenet::PATH).is_file());
         }
         fs::remove_dir_all(root).unwrap();
     }

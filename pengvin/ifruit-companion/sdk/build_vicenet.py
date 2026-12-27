@@ -168,8 +168,9 @@ def main():
     args = parser.parse_args()
     try:
         if args.version == "2.2.40":
-            print("Experimental build for isolated testing only. Startup and shutdown crashes "
-                  "were observed with VISE 1.1.0. The player back weapon hint is omitted.")
+            print("Experimental build for isolated testing only. Use VISE with the native layout "
+                  "fix from catalog commit 10fb250. Older and corrected builds both report 1.1.0. "
+                  "The player back weapon hint is omitted.")
         build(args.catalog, args.output, args.version)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Build failed. {error}\n")

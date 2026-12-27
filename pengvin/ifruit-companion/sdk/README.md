@@ -165,7 +165,11 @@ python3 build_vicenet.py /path/to/pengvin-community-mods "$out/vicenet"
 
 The default remains 2.2.3 at catalog commit `4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1`. Have the selected commit and its ViceNet, SDK and VISE bridge files available locally. A missing file or failed check stops the build.
 
-**Experimental 2.2.40** requires `--version 2.2.40` and commit `0f156c3220d27042a2ae5715fb738388c809773a`. Use only a disposable profile with separate saves. Testing with VISE 1.1.0 encountered a startup crash with multiple mods enabled and crashes on exit with just VISE, ViceNet and iFruit. A separate profile without ViceNet reproduced heap corruption in VISE 1.1.0. The PengVIn bridge and core in that build used different sizes for the same mod shop registry. Use a VISE build that defines `PENGVIN_NATIVE` for both. With that change, one run with ViceNet, The Contractor and the ViceGarage family reached gameplay, handled incoming texts during another app and exited cleanly. It used synthetic ViceNet chats over a local socket. Another run without ViceNet stalled during loading, so stability remains unverified. The Linux test build omits the optional player `bwpn` field after a plugin fault during gameplay. ViceNet loses the hint about a long gun carried on the player’s back. This leaves equipped weapons and NPC equipment controls alone.
+**Experimental 2.2.40** requires `--version 2.2.40` and catalog commit `0f156c3220d27042a2ae5715fb738388c809773a` for the ViceNet source. Use a disposable profile with separate saves. For VISE, use a build that includes [the native layout fix](https://git.gtahub.st/pengvin-community/pengvin-community-mods/commit/10fb25001a8734f9beaeb5b4128abada77ec3d38). Both the affected and corrected sources report 1.1.0. Earlier builds could corrupt memory even without ViceNet. For source installs, check the VISE revision in the mod browser metadata. The tested VISE source tree is `682846ee7ddec82bb9dc5ec938099e425d96fec7`.
+
+The companion can also mirror the standard 2.2.40 SMS script without this builder. It checks the generated header and script body, then stages a temporary copy for the current session. The generated mailbox and session numbers stay local. Custom scripts and this SDK’s touch build are left alone. This adapter adds no controls.
+
+The Linux test build omits the optional player `bwpn` field after a plugin fault during gameplay. ViceNet loses the hint about a long gun carried on the player’s back. This leaves equipped weapons and NPC equipment controls alone.
 
 The builder applies the [shared changes](vicenet-2.2.3.patch) and the matching [2.2.40 changes](vicenet-2.2.40.patch) when needed in a temporary directory, runs the C++, Go and Cargo checks offline and writes a new, disabled mod. It leaves installed files, settings and saves alone. On PengVIn this build uses ViceNet’s existing fallback for an absent Windows VIper bus. The Linux port lacks the shared locks needed to read that bus safely.
 
@@ -183,4 +187,6 @@ From the source checkout, replay both phone screens and the 2.2.40 notifications
 ```sh
 IFRUIT_VICENET_CATALOG=/path/to/pengvin-community-mods IFRUIT_LUAU=/path/to/luau \
     python3 ../tests/test_vicenet_scripts.py
+IFRUIT_VICENET_CATALOG=/path/to/pengvin-community-mods IFRUIT_LUAU=/path/to/luau \
+    cargo test --manifest-path ../Cargo.toml --offline --locked vise::vicenet -- --nocapture
 ```
