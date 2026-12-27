@@ -16,19 +16,19 @@ On a supported PengVIn list, tap **Preview** on the bottom handle to see the hig
 
 ## Messages while using iFruit
 
-On PengVIn, supported phone notifications can appear in the unused space above or beside the live picture. If the picture fills the display, the controls handle shows a short preview. Tap the handle to read more above the controls while the message is current. The game image and touch targets stay in place.
+On PengVIn, supported phone notifications can appear in the unused space above or beside the live picture. If the picture fills the display, the controls handle shows a short preview. If a message is cut short, tap the handle while it is visible. The preview expands into the space above the controls and stays clear of the camera cutout. The game image and touch targets stay in place.
 
 Previews stay off the camera, protected screens and menus that are still loading. The same expiry time follows a message from the live screen to standby. A repeated status update never plays an alert sound. A mod can request a preview without vibration, even when the message still chimes. This leaves taps and later alerts unchanged.
 
 ## Standby
 
-After you put iFruit away, leave the Android app open to see brief message previews and incoming call alerts from PengVIn. Texts can also appear on **Waiting for the game…** before you open iFruit for the first time. Tap an ordinary preview to dismiss it on Android. The message stays unread or the call keeps ringing in the game. On standby, tap the wallpaper to wake iFruit.
+After you put iFruit away, leave the Android app open to see brief message previews and incoming call alerts from PengVIn. Texts can also appear on **Waiting for the game…** before you open iFruit for the first time. Long messages use the space between the clock and the wake prompt. Tap an ordinary preview to dismiss it on Android. The message stays unread or the call keeps ringing in the game. On standby, tap the wallpaper to wake iFruit.
 
 **Answer** and **Decline** appear for an incoming call when a supported VISE PhoneComms script confirms it owns the call. After you or the player answers, **End call** replaces both buttons. For outgoing PhoneComms calls, tap **Cancel** while dialing or **End call** once connected. The timer follows the game when the host supplies it. While these buttons are visible, tapping the wallpaper leaves the call on screen. The game handles the conversation and its audio.
 
 If the call arrives while you are using the native iFruit screen, a compatible PengVIn host can switch Android to the call screen. Android pauses video and leaves the in-game phone alone. If the host confirms that the call ended and iFruit is still open, the video resumes automatically. Calls taken from standby stay on standby. If the wallpaper remains, tap it to resume. This requires a single viewer. The camera and other mods' own phone screens keep their controls.
 
-During ringing or a connected call, a text preview appears below the buttons when it fits. Tap the preview to dismiss it locally. The call buttons stay in place. On a short screen, the text can appear after the call if the preview is still current.
+During ringing or a connected call, a text preview uses only the space below the buttons. If the call ends before the text expires, the preview expands again. Tap the preview to dismiss it locally. The call buttons stay in place. On a short screen, the text can appear after the call if the preview is still current.
 
 Some mods also send timed requests. Read the message, scroll longer text and tap **Accept**, **Later** or **Decline**. Only the buttons send a reply. Tap the wallpaper to open iFruit normally. Calls take priority and a request can return if the mod still offers it after the call.
 

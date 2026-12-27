@@ -54,7 +54,6 @@ final class StandbyNotices implements WsClient.Listener {
         clock.setVisibility(shortPrompt ? View.GONE : View.VISIBLE);
         spacer.setVisibility(shortPrompt ? View.GONE : View.INVISIBLE);
         clock.setTextSize(compact ? 44 : 82);
-        body.setMaxLines(compact ? 1 : 2);
         float density = card.getResources().getDisplayMetrics().density;
         int vertical = Math.round((shortPrompt ? 8 : 24) * density);
         int horizontal = Math.round((config.screenWidthDp < 350 ? 12 : 26) * density);

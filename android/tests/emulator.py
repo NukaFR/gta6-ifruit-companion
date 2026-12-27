@@ -1077,7 +1077,7 @@ def test_standby_prompts(f, sounds, card, empty):
         assert not f.events, f.events
         # An arriving text must not move or cancel a held Answer. Use
         # the revision at click, even if a heartbeat arrived mid-press.
-        sms = dict(id=59, kind='sms', name='Marina', body='Ready at the dock.', remaining_ms=9500)
+        sms = dict(id=59, kind='sms', name='Marina', body=JOB_TEXT, remaining_ms=9500)
         shell('input motionevent DOWN ' + pos)
         try:
             update(202, 'ringing', 'Harbor', notice=sms, revision=2)
@@ -1179,6 +1179,18 @@ def test_standby_prompts(f, sounds, card, empty):
     print('Standby answer, hangup, decline, rotation, held tap, revision, expiry and dismissal passed', flush=True)
 
 
+# A sender can supply up to 240 bytes. Exercise a job with the destination at the end.
+JOB_TEXT = ('Meet me behind the warehouse after the last shift. Bring the blue van, '
+            'keep the driveway clear and leave the keys with the night manager. '
+            'Collect the envelope and take the service road past the loading docks '
+            'to the north marina entrance.')
+
+
+def preview_height(node):
+    _, top, _, bottom = map(int, re.findall(r'-?\d+', node.get('bounds')))
+    return bottom - top
+
+
 def test_waiting_notice(f, sounds):
     """A mod can send a text before the first frame or successful unlock."""
     before = f.upgrades
@@ -1203,10 +1215,20 @@ def test_waiting_notice(f, sounds):
         push()
         ui = waiting()
         assert ui['noticeName'].get('text') == 'Marina' and ui['noticeBody'].get('text') == body
-        return ui['noticeCard']
+        return ui
 
-    tap(message(301, 'Meet me at the pier.', 4))
-    assert current_notice(f), 'first preview expired before dismissal'
+    short = message(300, 'Meet me at the pier.', 10)
+    long = message(301, JOB_TEXT, 10)
+    assert preview_height(long['noticeBody']) > 3 * preview_height(short['noticeBody'])
+    for key in ('standbySetup', 'status'):
+        assert long[key].get('bounds') == short[key].get('bounds'), key
+    # The minute can change the clock's width between snapshots.
+    def clock_edges(ui):
+        return re.findall(r',([0-9]+)\]', ui['standbyClock'].get('bounds'))
+    assert clock_edges(long) == clock_edges(short)
+    capture('standby-long-text')
+    tap(long['noticeCard'])
+    assert current_notice(f), 'long preview expired before dismissal'
     push()
     assert 'noticeCard' not in waiting(), 'duplicate status reopened a dismissed preview'
     message(302, 'The boat is here.', 10)
@@ -1439,7 +1461,16 @@ def test_live_notices(f, sounds, card):
         assert bounds(sheet[key]) == bounds(baseline[key])
         assert sheet[key].get('enabled') == 'true'
     capture('live-controls')
-    tap(sheet['closeControls'])
+    # A maximum-length, unbroken payload forces more than six lines
+    # even with the standard AVD's relatively wide screen.
+    wide = 'MW' * 120
+    show(211, body=wide)
+    longer = views()
+    expanded(longer, wide, bounds(longer['sheet'])[1])
+    assert preview_height(longer['liveBody']) > 6 * preview_height(sheet['liveBody'])
+    assert bounds(longer['sheet']) == bounds(sheet['sheet'])
+    capture('live-controls-long-text')
+    tap(longer['closeControls'])
     wait_for(lambda: 'sheet' not in views())
     assert not f.events
 

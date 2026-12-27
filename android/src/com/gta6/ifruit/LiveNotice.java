@@ -138,7 +138,10 @@ final class LiveNotice {
             room = bottom - Math.max(dp(26), rows * body.getLineHeight()) - dp(3);
         } else {
             columns(LinearLayout.LayoutParams.WRAP_CONTENT, 0);
-            rows = 1 + Math.min(expanded ? 5 : 1, (bottom - top - first) / body.getLineHeight());
+            // Opening the controls is the way to read a clipped banner.
+            // Let the sheet and the safe top inset bound the expanded text.
+            int extra = (bottom - top - first) / body.getLineHeight();
+            rows = 1 + (expanded ? extra : Math.min(1, extra));
             room = bottom - top - first - (rows - 1) * body.getLineHeight();
         }
         int pad = Math.min(dp(7), (room + dp(2)) / 2);
