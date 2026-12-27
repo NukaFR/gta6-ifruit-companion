@@ -179,6 +179,10 @@ Open the paired app or tap the standby wallpaper to wake iFruit. Keep the game f
 
 **Loading…** means the next page is still opening. **Loading… · Back** means Back is already available. Early taps are discarded. Lift your finger and tap again when the label disappears. If **View only** or **Use the in-game phone** appears, use the desktop controls for that page. Closing the page restores normal touch.
 
+In PengVIn **Gallery**, open **My Photos** and tap a thumbnail. Swipe left across the picture for the next photo or right for the previous one. Start away from the left edge to avoid the Back gesture. The game wraps around at the ends. Tap **…** for the game’s photo options or use **Back** to return to the grid.
+
+On older builds that show only a photo card, tap the card for a full-screen view. Tap again or use **Back** to return to the card. You can swipe in either view. This browser stops at the first and last photos.
+
 In **Apps**, **TRAP**, the **Palmshift** catalog and a **ViceGarage** list with several tabs, swipe left for the next page or right for the previous one. Lift your finger to switch one page. Slide back to your starting point before lifting to cancel. You can also tap the bottom handle and choose **Previous** or **Next**. Those labels disappear when you leave the paged list.
 
 In **ViceGarage**, drag left or right on a price slider or a setting with arrows and lift to change it by one step. The row where you start the drag wins, even when a different button is highlighted. To switch tabs, swipe across the tab bar, a lot or an empty area. Dragging across a purchase button leaves the value alone.

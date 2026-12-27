@@ -359,6 +359,8 @@ pub struct PendingControls {
     route_id: Arc<AtomicU32>,
     #[cfg(unix)]
     pub(crate) call_only: bool,
+    #[cfg(unix)]
+    pub(crate) photo: Option<crate::gallery::Press>,
     landscape: bool,
     #[cfg(unix)]
     app_ticket: u64,
@@ -373,11 +375,12 @@ pub struct PendingControls {
 }
 
 impl PendingControls {
-    fn route(&self) -> u32 {
+    pub(crate) fn route(&self) -> u32 {
         self.route_id.load(Ordering::Acquire)
     }
     #[cfg(unix)]
     fn next_route(&mut self) {
+        self.photo = None;
         self.app_action = None;
         self.insertion = None;
         self.editor_feedback = None;
@@ -401,6 +404,7 @@ pub struct StatusSnapshot {
     pub view_only: bool,
     pub menu_touch: bool,
     pub confirm_touch: bool,
+    pub gallery: bool,
     pub tap_select: bool,
     pub swipe_pages: bool,
     pub back_only: bool,
@@ -469,6 +473,8 @@ pub struct Bridge {
     pointer: Mutex<Pointer>,
     #[cfg(unix)]
     pub(crate) grid: Mutex<crate::grid::Grid>,
+    #[cfg(unix)]
+    pub(crate) gallery: Mutex<crate::gallery::Gallery>,
     pub ready: AtomicBool,
     pub window_focused: AtomicBool,
     pub visible: Arc<AtomicBool>,
@@ -530,6 +536,7 @@ impl Bridge {
             view_only: false,
             menu_touch: false,
             confirm_touch: false,
+            gallery: false,
             tap_select: false,
             swipe_pages: false,
             back_only: false,
@@ -560,10 +567,14 @@ impl Bridge {
             pointer: Mutex::default(),
             #[cfg(unix)]
             grid: Mutex::default(),
+            #[cfg(unix)]
+            gallery: Mutex::default(),
             commands: Mutex::new(PendingControls {
                 route_id: Arc::new(AtomicU32::new(1)),
                 #[cfg(unix)]
                 call_only: false,
+                #[cfg(unix)]
+                photo: None,
                 landscape: false,
                 #[cfg(unix)]
                 app_ticket: 0,
@@ -720,6 +731,20 @@ impl Bridge {
         #[cfg(windows)]
         let (menu_touch, tap_select, swipe_pages, back_only, key_capture, confirm_touch) =
             (false, false, false, false, false, false);
+        // The encoder can be copying a photo. Never block a title tick
+        // on that copy or toggle haptics because a lock was briefly busy.
+        #[cfg(unix)]
+        let gallery = !pending.call_only
+            && self.accepts_native_touch()
+            && match self.gallery.try_lock() {
+                Ok(g) => g.active(pending.route()),
+                Err(_) => {
+                    let last = self.status_tx.borrow();
+                    last.route_id == pending.route() && last.gallery
+                }
+            };
+        #[cfg(windows)]
+        let gallery = false;
         let app = self.app_screen.load(Ordering::Acquire);
         #[cfg(unix)]
         let managed_app = app
@@ -762,7 +787,8 @@ impl Bridge {
                 && self.third_person_hooked.load(Ordering::Relaxed),
             stowing,
             menu_touch,
-            confirm_touch,
+            confirm_touch: confirm_touch || gallery,
+            gallery,
             tap_select,
             swipe_pages: swipe_pages && visible && viewer && !camera && !cell_cam && !stowing,
             back_only,
@@ -802,7 +828,8 @@ impl Bridge {
             #[cfg(unix)]
             offer_version,
             #[cfg(unix)]
-            touch: !pending.call_only && (menu_touch || (crate::phone_touch::available() && !app)),
+            touch: !pending.call_only
+                && (gallery || menu_touch || (crate::phone_touch::available() && !app)),
             #[cfg(windows)]
             touch: menu_touch || (crate::phone_touch::available() && !app),
             #[cfg(unix)]
@@ -847,6 +874,7 @@ impl Bridge {
             "view_only": snap.view_only,
             "menu_touch": snap.menu_touch,
             "confirm_touch": snap.confirm_touch,
+            "gallery": snap.gallery,
             "tap_select": snap.tap_select,
             "swipe_pages": snap.swipe_pages,
             "back_only": snap.back_only,
@@ -977,7 +1005,7 @@ impl Bridge {
         self.camera_active.store(active, Ordering::Release);
         let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
         if pointer.interrupt(None) {
-            cancel_touch();
+            self.cancel_touch();
         }
         self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         true
@@ -999,7 +1027,7 @@ impl Bridge {
             self.interactive.store(false, Ordering::Release);
             let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
             if pointer.interrupt(None) {
-                cancel_touch();
+                self.cancel_touch();
             }
             self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         }
@@ -1021,7 +1049,7 @@ impl Bridge {
                     .unwrap_or_else(|e| e.into_inner())
                     .interrupt_return();
                 if pointer.interrupt(None) {
-                    cancel_touch();
+                    self.cancel_touch();
                 }
             }
         }
@@ -1074,7 +1102,7 @@ impl Bridge {
             .unwrap_or_else(|e| e.into_inner())
             .reset();
         if pointer.interrupt(None) {
-            cancel_touch();
+            self.cancel_touch();
         }
         self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         self.managed_app.store(route.managed(), Ordering::Release);
@@ -1379,7 +1407,16 @@ impl Bridge {
                     pointer.interrupt(Some(pending.route()));
                     #[cfg(unix)]
                     {
-                        if self
+                        let photo = {
+                            let mut g = self.gallery.lock().unwrap_or_else(|e| e.into_inner());
+                            g.cancel_touch();
+                            self.accepts_native_touch() && g.back(pending.route())
+                        };
+                        if photo {
+                            pending.queue.pop_back();
+                            self.grid.lock().unwrap_or_else(|e| e.into_inner()).cancel();
+                            self.phone_sound(cues::Cue::Back);
+                        } else if self
                             .grid
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -1388,7 +1425,6 @@ impl Bridge {
                             // The grid owns this one press until its recheck.
                             pending.queue.pop_back();
                         }
-                        crate::gallery::cancel_touch();
                     }
                     crate::phone_touch::interrupt();
                 }
@@ -1848,6 +1884,15 @@ impl Bridge {
             && self.has_viewer()
     }
 
+    fn cancel_touch(&self) {
+        crate::phone_touch::cancel_pointer();
+        #[cfg(unix)]
+        self.gallery
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel_touch();
+    }
+
     fn cancel_owned_touch(&self, id: u64) {
         let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
         if pointer.interrupted(id) {
@@ -1862,7 +1907,7 @@ impl Bridge {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .cancel();
-            cancel_touch();
+            self.cancel_touch();
         }
     }
 }
@@ -1990,12 +2035,6 @@ impl<'a> TouchSession<'a> {
     }
 }
 
-fn cancel_touch() {
-    crate::phone_touch::cancel_pointer();
-    #[cfg(unix)]
-    crate::gallery::cancel_touch();
-}
-
 impl Drop for TouchSession<'_> {
     fn drop(&mut self) {
         #[cfg(unix)]
@@ -2009,6 +2048,12 @@ impl Drop for TouchSession<'_> {
                 .commands
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            if p.photo
+                .as_ref()
+                .is_some_and(|press| press.socket == Some(self.id))
+            {
+                p.photo = None;
+            }
             if p.insertion.as_ref().is_some_and(|req| req.owner == self.id) {
                 p.insertion = None;
             }
@@ -2053,6 +2098,8 @@ fn apply_touch(
     // Hold the route lock through dispatch, including cancellation. Lock
     // order is the same as switch_route (commands, pointer, handset).
     let pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(unix)]
+    let mut pending = pending;
     if route_id.is_some_and(|sent| sent != pending.route()) {
         // The switch already cancelled this contact. Acknowledge its
         // cleanup without touching the new owner's pointer.
@@ -2198,13 +2245,44 @@ fn apply_touch(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .cancel();
-            cancel_touch();
+            bridge.cancel_touch();
         }
+        #[cfg(unix)]
+        let start = down && *owner != Some(id);
         *owner = down.then_some(id);
         let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
         #[cfg(unix)]
-        if crate::gallery::touch(x, y, down) {
-            return Ok(Json(json!({"ok": true, "gallery": true})));
+        {
+            use crate::gallery::Touch;
+            let result = bridge
+                .gallery
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .touch(pending.route(), x, y, down, start);
+            if result != Touch::Outside {
+                crate::phone_touch::cancel_pointer();
+                bridge
+                    .grid
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cancel();
+                let socket = socket.map(|s| s.id);
+                match result {
+                    Touch::Changed(cue) => bridge.phone_sound_to(cue, socket),
+                    Touch::Native(action, revision)
+                        if pending.photo.is_none() && pending.queue.is_empty() =>
+                    {
+                        pending.photo = Some(crate::gallery::Press {
+                            action,
+                            revision,
+                            socket,
+                            at: Instant::now(),
+                        });
+                    }
+                    _ => {}
+                }
+                return Ok(Json(json!({"ok": true, "gallery": true})));
+            }
         }
         #[cfg(unix)]
         if bridge
@@ -2628,6 +2706,131 @@ mod tests {
         bridge.interactive.store(true, Ordering::Release);
         bridge.window_focused.store(true, Ordering::Release);
         bridge
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gallery_native_input_expires_and_only_an_injected_key_confirms_touch() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let client = TouchSession::new(&bridge);
+        let mut sounds = bridge.sounds.subscribe();
+        let mut input = crate::input_queue::InputQueue::new(Instant::now());
+        let swipe = || {
+            for (x, down) in [(0.7, 1), (0.2, 0)] {
+                assert_eq!(
+                    client
+                        .apply(Some(x), Some(0.5), Some(down), None, None, None)
+                        .unwrap()
+                        .0["gallery"],
+                    true
+                );
+            }
+        };
+        crate::gallery::native_photo(&bridge, 1);
+        swipe();
+        crate::gallery::native_photo(&bridge, 2);
+        input.tick(
+            Instant::now(),
+            |_, _| panic!("different photo"),
+            &bridge,
+            true,
+            true,
+            true,
+        );
+        swipe();
+        input.tick(
+            Instant::now() + Duration::from_millis(200),
+            |_, _| panic!("expired"),
+            &bridge,
+            true,
+            true,
+            true,
+        );
+        swipe();
+        input.tick(Instant::now(), |_, _| false, &bridge, true, true, true);
+        input.tick(
+            Instant::now(),
+            |_, _| panic!("retried"),
+            &bridge,
+            true,
+            true,
+            true,
+        );
+        assert!(sounds.try_recv().is_err());
+        swipe();
+        let mut buttons = vec![];
+        let now = Instant::now();
+        for delta in [0, 100, 200] {
+            input.tick(
+                now + Duration::from_millis(delta),
+                |key, down| {
+                    buttons.push((key, down));
+                    true
+                },
+                &bridge,
+                true,
+                true,
+                true,
+            );
+        }
+        assert_eq!(buttons, [(0x27, true), (0x27, false)]);
+        let msg = client.sound_message(sounds.try_recv().unwrap()).unwrap();
+        let event: Value = serde_json::from_str(&msg).unwrap();
+        assert_eq!(event["cue"], "move");
+        assert_eq!(event["confirmed_touch"], true);
+        assert!(sounds.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gallery_back_closes_the_picture_before_leaving_the_app() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let mut sounds = bridge.sounds.subscribe();
+        let first = TouchSession::new(&bridge);
+        let other = TouchSession::new(&bridge);
+        assert!(!bridge.status_snapshot().gallery);
+        crate::gallery::seed(&bridge);
+        let page = bridge.status_json();
+        assert_eq!(page["gallery"], true);
+        assert_eq!(page["confirm_touch"], true);
+        assert_eq!(page["touch"], true);
+        assert_eq!(page["menu_touch"], false);
+        let point = |down, cancel| {
+            first
+                .apply(Some(0.4), Some(0.3), Some(down), None, cancel, None)
+                .unwrap()
+                .0
+        };
+        assert_eq!(point(1, None)["gallery"], true);
+        point(0, Some(1));
+        point(0, None);
+        assert!(sounds.try_recv().is_err());
+        point(1, None);
+        point(0, None);
+        let selected = sounds.try_recv().unwrap();
+        let message = |client: &TouchSession, sound| {
+            serde_json::from_str::<Value>(&client.sound_message(sound).unwrap()).unwrap()
+        };
+        assert_eq!(message(&first, selected)["cue"], "select");
+        assert_eq!(message(&first, selected)["confirmed_touch"], true);
+        assert!(message(&other, selected).get("confirmed_touch").is_none());
+        let back = |route| bridge.try_button("B", Duration::from_millis(80), false, Some(route));
+        assert!(back(2).is_err());
+        point(1, None);
+        assert!(back(1).is_ok());
+        assert_eq!(bridge.pop_command(), None);
+        assert_eq!(point(0, None)["touch"], false);
+        let closed = message(&first, sounds.try_recv().unwrap());
+        assert_eq!(closed["cue"], "back");
+        assert!(closed.get("confirmed_touch").is_none());
+        assert!(back(1).is_ok());
+        assert!(matches!(
+            bridge.pop_command(),
+            Some(Control::Button(0x1b, _))
+        ));
+        assert!(sounds.try_recv().is_err());
     }
 
     #[test]

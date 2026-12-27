@@ -1446,7 +1446,12 @@ impl NativeMod for Companion {
                 display,
             );
             if !app {
-                gallery::paint_if_needed(&self.host, handles.phone);
+                gallery::paint_if_needed(
+                    &self.bridge.gallery,
+                    self.capture.latest.route.load(Ordering::Acquire),
+                    &self.host,
+                    handles.phone,
+                );
             }
         }
         drop(watch);
@@ -1752,7 +1757,7 @@ fn encode_frames(host: Host, bridge: &Bridge, latest: &LatestRgba) {
         if !bridge.visible.load(Ordering::Relaxed) || !bridge.has_viewer() {
             continue;
         }
-        gallery::prepare_if_needed();
+        gallery::prepare_if_needed(&bridge.gallery);
         let route = taken.as_ref().map_or(0, |(_, stamp)| stamp.route);
         let current = || {
             taken
@@ -1762,8 +1767,7 @@ fn encode_frames(host: Host, bridge: &Bridge, latest: &LatestRgba) {
         let encoded = match taken.as_ref().map(|(frame, _)| frame) {
             Some(TakenFrame::Phone) => {
                 if !bridge.app_screen.load(Ordering::Acquire)
-                    && gallery::overlay(&rgba, &mut gallery_buf)
-                    && gallery_buf.len() == RGBA_BYTES
+                    && gallery::overlay(&bridge.gallery, route, &rgba, &mut gallery_buf)
                 {
                     encoder.encode_if(bridge, &mut gallery_buf, route, current)
                 } else {

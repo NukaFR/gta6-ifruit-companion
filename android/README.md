@@ -54,6 +54,7 @@ For manual setup, enter the PC address, token and PIN. Pairing links and ADB ext
 
 The app sends credentials in the Authorization header for status, MJPEG, commands and WebSocket upgrades. For an older, query-only server, explicitly select **Legacy FruitBowl only** in Setup. This puts credentials into request URLs and disables WebSocket. Use a trusted private network in either mode. Plain HTTP does not encrypt headers.
 
+- In PengVIn Gallery, open **My Photos** and choose a thumbnail. Swipe across the picture to change photos or tap **…** for options. Use Back to return to the grid. Drag back to your starting point before lifting to cancel. See [Gallery controls](../docs/guide.md#controls) for older builds.
 - In direct touch mode, tap and drag on the live image. Use the sheet’s **X** button for actions.
 - On the upright PengVIn home screen, swipe up to reveal the next row or down to go back. You can also use the arrows below the grid. Tap an icon to open it.
 - In a supported VISE menu, tap the visible item, swipe vertically to scroll, or swipe sideways for navigation or adjustments. Use Android Back or tap with two fingers to go back. The sheet hides X, Y and Stow until normal controls return.

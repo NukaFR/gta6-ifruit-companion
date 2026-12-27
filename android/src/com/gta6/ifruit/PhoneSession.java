@@ -100,6 +100,7 @@ final class PhoneSession {
         }
         boolean changed = prev == null || prev.viewOnly != next.viewOnly || prev.touch != next.touch
                 || prev.menuTouch != next.menuTouch || prev.managedApp != next.managedApp
+                || prev.gallery != next.gallery
                 || prev.tapSelect != next.tapSelect || prev.swipePages != next.swipePages
                 || prev.backOnly != next.backOnly || prev.keyCapture != next.keyCapture || prev.textInput != next.textInput
                 || prev.textClear != next.textClear

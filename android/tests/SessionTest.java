@@ -740,6 +740,22 @@ public class SessionTest {
             page.normalizeControls();
             if (page.confirmTouch != (i == 0)) throw new AssertionError("touch receipts " + i);
         }
+        for (int i = 0; i < 9; i++) {
+            CompanionClient.Status photo = stamped(9);
+            photo.menuTouch = false;
+            photo.gallery = photo.ws = photo.confirmTouch = true;
+            if (i == 1) photo.camera = true;
+            if (i == 2) photo.viewOnly = true;
+            if (i == 3) photo.stowing = true;
+            if (i == 4) photo.viewer = false;
+            if (i == 5) photo.touch = false;
+            if (i == 6) photo.managedApp = true;
+            if (i == 7) photo.frameRoutes = false;
+            if (i == 8) photo.scopedInput = false;
+            photo.normalizeControls();
+            if (photo.confirmTouch != (i == 0) || photo.gallery != (i == 0))
+                throw new AssertionError("gallery receipts " + i);
+        }
         landscapeStatus();
         transientNotices();
         unavailableApp();

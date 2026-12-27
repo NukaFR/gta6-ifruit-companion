@@ -899,6 +899,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private String readyHint(CompanionClient.Status s) {
+        if (s.gallery) return "Swipe left for the next photo or right for the previous one. Use Back to return.";
         if (s.swipePages) {
             // When held upright, a wide page is packed clockwise in the stream.
             String swipe = s.landscape && !screen.turned()
