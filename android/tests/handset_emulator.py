@@ -141,7 +141,7 @@ def exercise(f, port, code, local, apk):
     adb('install', '--no-incremental', '-r', apk)
     adb('reverse', 'tcp:' + port, 'tcp:' + port)
     shell(f'pm grant {APP} android.permission.POST_NOTIFICATIONS')
-    shell(f'cmd appops set {APP} USE_FULL_SCREEN_INTENT allow')
+    shell(f'cmd appops set {APP} USE_FULL_SCREEN_INTENT deny')
     link = 'ifruit://pair?host=' + urllib.parse.quote('http://127.0.0.1:' + port, safe='') + '&code=' + code
     shell('am', 'start', '-W', '-a', 'android.intent.action.VIEW',
           '-c', 'android.intent.category.BROWSABLE', '-d', "'" + link + "'")
@@ -154,7 +154,18 @@ def exercise(f, port, code, local, apk):
     assert ui['chkSmooth'].get('checked') == 'false'
     assert ui['chkHandset'].get('checked') == 'false'
     tap(ui['chkHandset'])
-    tap(ui['connectBtn'])
+    denied = views()
+    assert 'btnCallScreen' in denied
+    assert 'can ring without waking' in denied['handsetHint'].get('text')
+    # Simulate returning from system settings after granting special access.
+    shell('input keyevent KEYCODE_HOME')
+    shell(f'cmd appops set {APP} USE_FULL_SCREEN_INTENT allow')
+    shell('am', 'start', '-W', '-n', APP + '/.MainActivity')
+    granted = views()
+    assert granted['chkHandset'].get('checked') == 'true'
+    assert 'btnCallScreen' not in granted
+    assert 'Full-screen access is on' in granted['handsetHint'].get('text')
+    tap(granted['connectBtn'])
     wait_for(lambda: '801' in ids() and f.upgrades > 0)
     shell('locksettings set-disabled false')
     background(f)

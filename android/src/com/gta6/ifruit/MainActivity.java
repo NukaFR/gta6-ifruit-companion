@@ -562,6 +562,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         boolean needsAccess = handset.isChecked() && android.os.Build.VERSION.SDK_INT >= 34
                 && !getSystemService(android.app.NotificationManager.class).canUseFullScreenIntent();
         findViewById(R.id.btnCallScreen).setVisibility(needsAccess ? View.VISIBLE : View.GONE);
+        TextView hint = findViewById(R.id.handsetHint);
+        String callHint;
+        if (!handset.isChecked()) {
+            callHint = "Enable background alerts to see incoming game calls on the lock screen.";
+        } else if (needsAccess) {
+            callHint = "Full-screen access is off. Calls can ring without waking the screen. Allow access below.";
+        } else {
+            callHint = "Full-screen access is on. Incoming game calls can wake the screen and show the caller.";
+        }
+        hint.setText(callHint + " Messages follow Android privacy settings. Stop alerts from the notification.");
     }
 
     @Override protected void onResume() {
