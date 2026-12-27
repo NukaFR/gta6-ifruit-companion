@@ -63,13 +63,31 @@ function API.bind(name, options)
     end
     local function moved() navigation("move") end
     local scrollSeq, probeSeq = nil, nil
+    local pendingScroll
+    local function reportScroll(id)
+        pcall(vise.events.emit, "ifruit:page_v1", {
+            app=name, target=target, challenge=challenge, revision=revision, scroll_seq=id,
+        })
+    end
     local function scrolled()
         if scrollSeq == nil then return end
         local id = scrollSeq
         scrollSeq = nil
-        pcall(vise.events.emit, "ifruit:page_v1", {
-            app=name, target=target, challenge=challenge, revision=revision, scroll_seq=id,
-        })
+        reportScroll(id)
+    end
+    -- Transfer this tick's receipt to a worker callback. Only a result
+    -- for the same live page and the most recent action can play a click.
+    local function defer_scroll()
+        local id = scrollSeq
+        if id == nil or id ~= seq then return nil end
+        scrollSeq = nil
+        local function accepted()
+            if pendingScroll ~= accepted then return end
+            pendingScroll = nil
+            reportScroll(id)
+        end
+        pendingScroll = accepted
+        return accepted
     end
     -- A static page can need another draw before the first input probe.
     -- Consume the request only when the active menu is ready to repaint.
@@ -100,6 +118,7 @@ function API.bind(name, options)
         end
     end
     local function close()
+        pendingScroll = nil
         physicalCue = nil
         scrollSeq = nil
         probeSeq = nil
@@ -119,6 +138,7 @@ function API.bind(name, options)
         if d.kind == "probe" then
             if d.repaint == true then repaint = true end
             if challenge ~= d.challenge then
+                pendingScroll = nil
                 physicalCue = nil
                 scrollSeq = nil
                 challenge, seq = d.challenge, 0
@@ -129,6 +149,7 @@ function API.bind(name, options)
         elseif not localOnly and challenge ~= 0 and d.challenge == challenge and d.app == name
             and d.revision == revision and type(d.seq) == "number"
             and d.seq > seq and #inbox < 4 then
+            pendingScroll = nil
             seq = d.seq
             if (d.kind == "adjust_left" or d.kind == "adjust_right")
                 and (not adjusting or not normalized(d.x) or not normalized(d.y)) then return end
@@ -167,6 +188,7 @@ function API.bind(name, options)
         if target ~= rt or token ~= page or catalog ~= box or localOnly ~= physical
             or restricted ~= backOnly or paging ~= pages
             or scrolling ~= rows or adjusting ~= values or capturing ~= keyCapture then
+            pendingScroll = nil
             target, page, revision, reply = rt, token, revision + 1, true
             restricted, paging, scrolling, adjusting = backOnly, pages, rows, values
             capturing, catalog, localOnly = keyCapture, box, physical
@@ -174,6 +196,7 @@ function API.bind(name, options)
         end
         age += 1
         if age > 45 then
+            pendingScroll = nil
             challenge = 0
             table.clear(inbox)
         end
@@ -285,7 +308,8 @@ function API.bind(name, options)
         return action, confirmation(action)
     end
     return { poll = if pollReceipts then pollConfirmed else poll, close = close, step = step, needs_paint = needs_paint,
-        recent_probe = recent_probe, scrolled = scrolled, physical = physical, navigation = navigation, moved = moved }
+        recent_probe = recent_probe, scrolled = scrolled, defer_scroll = defer_scroll,
+        physical = physical, navigation = navigation, moved = moved }
 end
 
 -- Bind once per app. After local input, step(liveTable, name, body, seconds,

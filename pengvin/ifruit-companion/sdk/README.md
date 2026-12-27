@@ -177,7 +177,7 @@ Use the new folder as the only copy of ViceNet in a separate profile with VISE a
 
 - Tap **ViceNet** directly or open it in **Apps**. Tap an existing conversation to open it. ViceNet can mark the conversation as read.
 - In 2.2.40, **Mission** labels stay visible. When the game accepts a text through its phone notification API, the paired phone gets the same short preview and one message cue. A successful fallback card supplies a silent preview. Loading old messages, failed notifications and calls send no text alerts.
-- Swipe vertically to change the highlighted conversation or scroll a thread. Use **Back** to return to the list, then again to close it.
+- Swipe vertically to move up to five contacts or message segments on release. The list stops at either end. Drag back to the starting point to cancel. Each successful swipe clicks once, even when ViceNet takes another frame to confirm the move. Use **Back** to return to the list, then again to close it.
 - Use ViceNet’s usual controls to compose, send, create groups and add or remove contacts. A tap on the draft or a blank area never presses Enter. Touch yields to local input and only acts on the current phone page.
 
 With a companion that supports [raw input confirmations](../VISE.md#confirming-a-navigation-sound), the ViceNet worker returns a numeric ticket after it opens a conversation, changes the selection, scrolls or goes back. Only the current action can trigger a sound. A stale tap, a list refresh or a swipe at the end of a thread stays silent. Older companions still use page changes for feedback.

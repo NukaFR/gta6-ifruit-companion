@@ -68,7 +68,7 @@ If dispatch closes the page synchronously, confirm inside the handler after the 
 
 If a painted Back arrow handles a tap, return `"back"` from your `step` hit test. The confirmation then plays the same sound as Android Back. With raw `poll`, call `confirm("back")` when a tap on that arrow succeeds. Ordinary taps still use `confirm()`. This hint only applies to tap confirmations sent through Luau. It cannot change the sound of a key or swipe.
 
-For a worker, keep the callback with its request and invoke it on the script thread when the matching result arrives. Skip it for a miss, a rejected request or a direction that did nothing. The companion picks the sound from the original input. It accepts one confirmation while the same page still owns the display and less than 450 ms have passed since dispatch. A new action or a page change cancels the previous receipt. Page updates cannot extend this deadline. Older hosts omit the callback. Multi-row scrolls still use `phone.scrolled()`.
+For a worker, keep the callback with its request and invoke it on the script thread when the matching result arrives. Skip it for a miss, a rejected request or a direction that did nothing. The companion picks the sound from the original input. It accepts one confirmation while the same page still owns the display and less than 450 ms have passed since dispatch. A new action or a page change cancels the previous receipt. Page updates cannot extend this deadline. Older hosts omit the callback. For multi-row swipes, see [Scrolling a list](#scrolling-a-list).
 
 For a native worker running inside the same PengVIn process on Linux x86-64, `step` also returns a fifth value, a read-only receipt. Forward it with the action. After checking the original frame and hit, call `Provider::confirm_action(target, challenge, revision, action_seq)` from [the native SDK](sdk/ifruit_phone.rs) with the four numeric fields from that receipt. This avoids waiting for another script tick. If it returns false, the original script callback can still try to confirm the same action. The host accepts it at most once. The receipt grants no input or display access.
 
@@ -143,6 +143,8 @@ end
 ```
 
 Call `phone.scrolled()` once in the same tick if the move succeeded. This plays a single navigation click even when drawing takes several frames. Skip it if the list did not move. Repaint the new selection before accepting another action. Older hosts send individual directions, so keep your normal Up and Down handlers. On a host supporting row swipes, clients must send the current `route_id` for all input to that menu.
+
+If a worker handles the scroll, enable `poll_receipts` or `action_receipts` and call `phone.defer_scroll()` in the tick that receives it. Keep the returned function with that request. Call it on the script thread only when the worker confirms the selection moved. The callback replaces `phone.scrolled()` for that gesture. It expires on the next action, page change or close. The host accepts the result once, less than 450 ms after dispatch while the page is still live. Check that `phone.defer_scroll` exists before enabling row swipes on a worker that also supports older hosts.
 
 ## Drawing touch targets
 

@@ -71,10 +71,10 @@ index d413428..c0a3c93 100644
  		}
 diff --git a/ViceNet/companion/ifruit_touch.go b/ViceNet/companion/ifruit_touch.go
 new file mode 100644
-index 0000000..3f6f468
+index 0000000..686dd64
 --- /dev/null
 +++ b/ViceNet/companion/ifruit_touch.go
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,253 @@
 +package main
 +
 +import (
@@ -193,10 +193,24 @@ index 0000000..3f6f468
 +		return
 +	}
 +	row := *t.Row
++	delta := 0
 +	switch t.K {
 +	case "back", "up", "down":
 +		if row != 0 {
 +			return
++		}
++		if t.K == "up" {
++			delta = -1
++		} else if t.K == "down" {
++			delta = 1
++		}
++	case "scroll_up", "scroll_down":
++		if row < 1 || row > 5 {
++			return
++		}
++		delta = row
++		if t.K == "scroll_up" {
++			delta = -row
 +		}
 +	case "row":
 +		if row < 1 {
@@ -266,11 +280,7 @@ index 0000000..3f6f468
 +				read = key
 +			}
 +		} else if len(rows) > 0 {
-+			delta := 1
-+			if t.K == "up" {
-+				delta = -1
-+			}
-+			cursor[pgPhone] = (cursor[pgPhone] + delta + len(rows)) % len(rows)
++			cursor[pgPhone] = max(0, min(len(rows)-1, cursor[pgPhone]+delta))
 +		}
 +	case pgThread:
 +		switch t.K {
@@ -285,19 +295,19 @@ index 0000000..3f6f468
 +				stack = []page{pgPhone}
 +				phoneRows = rows
 +			}
-+		case "up":
-+			if !mentionOn {
-+				count := len(phoneParts(thread(phoneKey)))
-+				if !in.freshTouch() {
++		case "up", "down", "scroll_up", "scroll_down":
++			if mentionOn {
++				return
++			}
++			if delta < 0 {
++				// Count the same split messages and filtered notes as the tile.
++				count := len(phoneDisplayThread())
++				if !in.freshTouch() || phoneScroll >= count-1 {
 +					return
 +				}
-+				if phoneScroll+1 < count {
-+					phoneScroll++
-+				}
-+			}
-+		case "down":
-+			if !mentionOn && phoneScroll > 0 {
-+				phoneScroll--
++				phoneScroll = min(count-1, phoneScroll-delta)
++			} else {
++				phoneScroll = max(0, phoneScroll-delta)
 +			}
 +		default:
 +			return
@@ -320,10 +330,10 @@ index 0000000..3f6f468
 +}
 diff --git a/ViceNet/companion/ifruit_touch_test.go b/ViceNet/companion/ifruit_touch_test.go
 new file mode 100644
-index 0000000..1442d6f
+index 0000000..aa58e74
 --- /dev/null
 +++ b/ViceNet/companion/ifruit_touch_test.go
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,393 @@
 +package main
 +
 +import (
@@ -654,6 +664,69 @@ index 0000000..1442d6f
 +		t.Fatal("stale Back interfered with local editing")
 +	}
 +}
++
++func TestIFruitSwipe(t *testing.T) {
++	touchFixture(t)
++	press := func(rev int, key string, rows int) {
++		data := []byte(fmt.Sprintf(`{"t":"phone_touch","rev":%d,"k":%q,"row":%d,"ticket":71}`, rev, key, rows))
++		handleGameLine(incomingGameLine(data, make(chan struct{})))
++	}
++	click := func() {
++		t.Helper()
++		if len(cmdCh) != 1 || <-cmdCh != "IFRUITACK\t71" {
++			t.Fatal("expected a single move receipt")
++		}
++	}
++	list := func() int { return touchFrame(t, "list") }
++	rev := list()
++	for _, n := range []int{-1, 0, 6} {
++		press(rev, "scroll_down", n)
++	}
++	press(rev, "scroll_up", 5)
++	press(list(), "up", 0)
++	if cursor[pgPhone] != 0 || len(cmdCh) != 0 {
++		t.Fatal("top wrapped or clicked")
++	}
++	rev = list()
++	press(rev, "scroll_down", 5)
++	press(rev, "scroll_up", 3)
++	if cursor[pgPhone] != len(phoneRows)-1 {
++		t.Fatal("swipe did not stop at final contact")
++	}
++	click()
++	press(list(), "scroll_down", 1)
++	if len(cmdCh) != 0 {
++		t.Fatal("clicked at contact limit")
++	}
++	press(list(), "scroll_up", 5)
++	click()
++	touchInput(list(), "row", 2)
++	phoneTyped = []rune("pending")
++	phoneData.Threads[phoneKey] = append(phoneData.Threads[phoneKey], PhoneMsg{Text: "third"}, PhoneMsg{Text: "fourth"})
++	chat := func() int { return touchFrame(t, "thread") }
++	press(chat(), "scroll_up", 2)
++	if phoneScroll != 2 {
++		t.Fatal("short drag lost its distance")
++	}
++	click()
++	press(chat(), "scroll_up", 5)
++	if phoneScroll != 3 {
++		t.Fatal("past oldest message")
++	}
++	click()
++	press(chat(), "scroll_up", 5)
++	mentionOn = true
++	press(chat(), "scroll_down", 3)
++	mentionOn = false
++	if len(cmdCh) != 0 || phoneScroll != 3 {
++		t.Fatal("limit or mention picker changed")
++	}
++	press(chat(), "scroll_down", 5)
++	if phoneScroll != 0 || string(phoneTyped) != "pending" || len(thread(phoneKey)) != 4 {
++		t.Fatal("changed thread or draft")
++	}
++	click()
++}
 diff --git a/ViceNet/companion/link_other.go b/ViceNet/companion/link_other.go
 index f584601..40380d1 100644
 --- a/ViceNet/companion/link_other.go
@@ -681,17 +754,40 @@ index f584601..40380d1 100644
  		}
  	}()
 diff --git a/ViceNet/companion/phoneapp.go b/ViceNet/companion/phoneapp.go
-index ee3910c..fc5afda 100644
+index ee3910c..234df83 100644
 --- a/ViceNet/companion/phoneapp.go
 +++ b/ViceNet/companion/phoneapp.go
-@@ -184,5 +184,5 @@ func phoneViewLocked(now time.Time) string {
+@@ -161,4 +161,12 @@ func pvSel(on bool, k string) string {
+ }
+ 
++func phoneDisplayThread() []PhoneMsg {
++	msgs := stamped(thread(phoneKey))
++	if phoneFromTile {
++		msgs = phoneParts(msgs)
++	}
++	return msgs
++}
++
+ // phoneViewLocked: the current phone page (uiMu held, like drawPhone).
+ func phoneViewLocked(now time.Time) string {
+@@ -184,5 +192,5 @@ func phoneViewLocked(now time.Time) string {
  				s = c.Label + " - " + c.Level
  			}
 -			items = append(items, pvItem(pvSel(i == cursor[pgPhone], "c"), c.Name, phoneText(s), fmt.Sprint(c.Unread), asciiOnly(c.Role), b01(c.Manager)))
 +			items = append(items, pvItem(pvSel(i == cursor[pgPhone], "c"), c.Name, phoneText(s), fmt.Sprint(c.Unread), asciiOnly(c.Role), b01(c.Manager), b01(contactTap(c.Key))))
  		}
  		hint = "Up/Down choose · Enter open · Del remove · Backspace close"
-@@ -322,4 +322,7 @@ func phoneViewLocked(now time.Time) string {
+@@ -246,8 +254,5 @@ func phoneViewLocked(now time.Time) string {
+ 			items = append(items, pvItem("n", fmt.Sprintf("(%d newer below)", phoneScroll), "dim"))
+ 		}
+-		msgs := stamped(thread(phoneKey))
+-		if phoneFromTile {
+-			msgs = phoneParts(msgs)
+-		}
++		msgs := phoneDisplayThread()
+ 		end := len(msgs) - phoneScroll
+ 		if end < 0 {
+@@ -322,4 +327,7 @@ func phoneViewLocked(now time.Time) string {
  	c := C()
  	items = append(items, pvItem("g", c.PhoneGlassFoot, c.PhoneGlassCar, c.PhoneGlassFP))
 -	return strings.Join(append([]string{pvItem(title, sub, hint, st, gameClock(), asciiOnly(hRole), b01(hMgr), b01(phoneFromTile))}, items...), "\x1D") // (2.0.65) + the time; (2.1.61) + role, manager
@@ -759,10 +855,10 @@ index 9c149f0..3566c4e 100644
  	if menuOpen && cur() == pgForm {
 diff --git a/port/ifruit_touch.hpp b/port/ifruit_touch.hpp
 new file mode 100644
-index 0000000..24cc6eb
+index 0000000..ed928a9
 --- /dev/null
 +++ b/port/ifruit_touch.hpp
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,119 @@
 +#pragma once
 +
 +#include <charconv>
@@ -810,13 +906,19 @@ index 0000000..24cc6eb
 +        } else if (!action.key && consume(json, "\"k\":")) {
 +            if (consume(json, "\"up\"")) action.key = "up";
 +            else if (consume(json, "\"down\"")) action.key = "down";
++            else if (consume(json, "\"scroll_up\"")) action.key = "scroll_up";
++            else if (consume(json, "\"scroll_down\"")) action.key = "scroll_down";
 +            else if (consume(json, "\"row\"")) action.key = "row";
 +            else if (consume(json, "\"back\"")) action.key = "back";
 +            else if (consume(json, "\"cancel\"")) action.key = "cancel";
 +            else return {};
 +        } else return {};
 +    }
-+    if (!action.key || !hasRow || !action.rev || json != "}" || (View(action.key) == "row") != (action.row != 0)) return {};
++    if (!action.key || !hasRow || !action.rev || json != "}") return {};
++    const View key(action.key);
++    if (key == "scroll_up" || key == "scroll_down") {
++        if (!action.row || action.row > 5) return {};
++    } else if ((key == "row") != (action.row != 0)) return {};
 +    return action;
 +}
 +
@@ -859,7 +961,7 @@ index 0000000..24cc6eb
 +            return;
 +        }
 +        if (mode == Mode::Back && View(a.key) != "back") return;
-+        if (a.row && mode != Mode::List) return;
++        if (View(a.key) == "row" && mode != Mode::List) return;
 +        if (pending.key) { conflict = true; return; }
 +        pending = a;
 +        received = now;
@@ -878,10 +980,10 @@ index 0000000..24cc6eb
 +} // namespace ifruit
 diff --git a/port/ifruit_touch_host_test.cpp b/port/ifruit_touch_host_test.cpp
 new file mode 100644
-index 0000000..61899ba
+index 0000000..f8bd110
 --- /dev/null
 +++ b/port/ifruit_touch_host_test.cpp
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,72 @@
 +#include <cassert>
 +#include <string>
 +#include "vicenet.cpp"
@@ -939,6 +1041,9 @@ index 0000000..61899ba
 +    fire(R"({"ticket":37,"k":"back","rev":42,"row":0})"); tick();
 +    assert(sent == "{\"t\":\"phone_touch\",\"rev\":42,\"k\":\"back\",\"row\":0,\"ticket\":37}\n");
 +    sent.clear();
++    fire(R"({"ticket":38,"k":"scroll_down","rev":42,"row":3})"); tick();
++    assert(sent == "{\"t\":\"phone_touch\",\"rev\":42,\"k\":\"scroll_down\",\"row\":3,\"ticket\":38}\n");
++    sent.clear();
 +    fire(); held=0x2E; tick(); held=0;
 +    fire(); g_keyHead=1; tick(); g_keyHead=0;
 +    fire(); tick(true);
@@ -953,10 +1058,10 @@ index 0000000..61899ba
 +}
 diff --git a/port/ifruit_touch_test.cpp b/port/ifruit_touch_test.cpp
 new file mode 100644
-index 0000000..a8a25dd
+index 0000000..3743547
 --- /dev/null
 +++ b/port/ifruit_touch_test.cpp
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,87 @@
 +#include "ifruit_touch.hpp"
 +#include <cassert>
 +#include <initializer_list>
@@ -1024,10 +1129,19 @@ index 0000000..a8a25dd
 +
 +    gate.publish("Thread\037\037\037\037\037\0370\03742:thread\0371");
 +    expectBlocked(row);
++    constexpr auto scroll = R"({"rev":42,"k":"scroll_up","row":5,"ticket":7})";
++    expectBlocked(R"({"rev":42,"k":"scroll_up","row":0})");
++    expectBlocked(R"({"rev":42,"k":"scroll_down","row":6})");
++    gate.submit(scroll, 97);
++    auto move = gate.take(98, true, false);
++    assert(move.key && View(move.key) == "scroll_up" && move.row == 5 && move.ticket == 7);
++    gate.submit(scroll, 98);
++    assert(!gate.take(99, true, true).key);
 +    gate.submit(down, 100);
 +    assert(gate.take(113, true, false).key);
 +    gate.publish("Editor\037\037\037\037\037\0370\03742:back\0371");
 +    expectBlocked(down);
++    expectBlocked(scroll);
 +    expectBlocked(row);
 +    gate.submit(back, 200);
 +    assert(gate.take(203, true, false).key);
@@ -1227,11 +1341,11 @@ index 9b99aef..1e6de9c 100644
      pauseEntryUnregister(host);
      closePipe();
 diff --git a/scripts/lib/vicenet_phone_screen.luau b/scripts/lib/vicenet_phone_screen.luau
-index 26feb8f..8378809 100644
+index 26feb8f..22abce2 100644
 --- a/scripts/lib/vicenet_phone_screen.luau
 +++ b/scripts/lib/vicenet_phone_screen.luau
 @@ -199,5 +199,5 @@ end
-
+ 
  type Op = { any }
 -type Band = { y0: number, y1: number, ops: { Op }, cost: number, sig: string, cursor: boolean }
 +type Band = { y0: number, y1: number, ops: { Op }, cost: number, sig: string, cursor: boolean, contact: number? }
@@ -1245,12 +1359,12 @@ index 26feb8f..8378809 100644
              local sum = 0
 @@ -581,4 +582,6 @@ Screen.paint = paint
  -- ---------------------------------------------------------- the display
-
+ 
 +-- Unique across page changes, even when the handset sequence restarts.
 +local nextTicket = 0
  function Screen.new(log: (string) -> ()): any
      local self: any = {}
-@@ -591,4 +594,29 @@ function Screen.new(log: (string) -> ()): any
+@@ -591,4 +594,32 @@ function Screen.new(log: (string) -> ()): any
      local back: number? = nil
      local my_frame = -2
 +    local pending, confirm = nil, nil
@@ -1262,7 +1376,10 @@ index 26feb8f..8378809 100644
 +            pending, confirm = nil, nil
 +            accepted()
 +        end)
-+        return sdk.bind("vicenet", {settle_home_back = true, poll_receipts = receipts})
++        local options = {settle_home_back = true, poll_receipts = receipts, swipe_rows = false}
++        local handset = sdk.bind("vicenet", options)
++        options.swipe_rows = receipts and type(handset.defer_scroll) == "function"
++        return handset
 +    end)
 +    if not bound or type(touch) ~= "table" or type(touch.poll) ~= "function"
 +        or type(touch.close) ~= "function" then touch = nil end
@@ -1278,18 +1395,18 @@ index 26feb8f..8378809 100644
 +        end
 +        if touch then pcall(touch.close) end
 +    end
-
+ 
      local function once(key: string, msg: string)
-@@ -627,5 +655,5 @@ function Screen.new(log: (string) -> ()): any
+@@ -627,5 +658,5 @@ function Screen.new(log: (string) -> ()): any
      end
      local function put(e: any, id: number)
 -        call("GRAPHICS::_UPDATE_RENDER_TARGET_ON_ENTITY", "h,i32,i32->i32", e, 0, id)
 +        attached = call("GRAPHICS::_UPDATE_RENDER_TARGET_ON_ENTITY", "h,i32,i32->i32", e, 0, id)
      end
-
-@@ -698,6 +726,54 @@ function Screen.new(log: (string) -> ()): any
+ 
+@@ -698,6 +729,59 @@ function Screen.new(log: (string) -> ()): any
      end
-
+ 
 +    -- Only the attached, finished page can publish navigation. The folder can
 +    -- leave the getter on its old target until the first successful readback.
 +    local function navigate(e: string, v: any)
@@ -1314,7 +1431,12 @@ index 26feb8f..8378809 100644
 +        local a, acknowledge = touch.poll(rt, shown, mode == "back")
 +        if not a then return end
 +        local k, row = a.kind, 0
-+        if k == "tap" and mode == "list" then
++        if k == "scroll" and mode ~= "back" then
++            acknowledge = touch.defer_scroll()
++            if not acknowledge then return end
++            k = if a.rows < 0 then "scroll_up" else "scroll_down"
++            row = math.abs(a.rows)
++        elseif k == "tap" and mode == "list" then
 +            if a.held_ms ~= nil or type(a.x) ~= "number" or type(a.y) ~= "number" then return end
 +            local x, y = a.x * W, a.y * H
 +            for _, b in bands do
@@ -1342,26 +1464,26 @@ index 26feb8f..8378809 100644
 +        release()
          if on ~= nil and was > 0 and exists(on) then
              put(on, was)
-@@ -707,4 +783,5 @@ function Screen.new(log: (string) -> ()): any
+@@ -707,4 +791,5 @@ function Screen.new(log: (string) -> ()): any
          end
          rt, on, was, frames = -1, nil, -1, 0
 +        verified, attached, paintFailed, drawnRev = false, false, false, nil
          shown, top_row = nil, 1
          bands, todo, seen, again = {}, {}, {}, 1
-@@ -738,4 +815,6 @@ function Screen.new(log: (string) -> ()): any
+@@ -738,4 +823,6 @@ function Screen.new(log: (string) -> ()): any
          -- so what it reads back is only logged, never a reason to leave.
          if on ~= nil and on ~= e then -- another handset: it gets the page at once
 +            release()
 +            verified, attached = false, false
              on = nil
              put_at = -100
-@@ -779,4 +858,5 @@ function Screen.new(log: (string) -> ()): any
+@@ -779,4 +866,5 @@ function Screen.new(log: (string) -> ()): any
                  shown, top_row = v, first :: any
                  take(o :: any)
 +                drawnRev = v.rev
              else
                  okd = false
-@@ -789,7 +869,9 @@ function Screen.new(log: (string) -> ()): any
+@@ -789,7 +877,9 @@ function Screen.new(log: (string) -> ()): any
                  back = if ok and type(id) == "number" then id else 0
              end
 -            call("HUD::SET_TEXT_RENDER_ID", "i32->", rt)
@@ -1373,7 +1495,7 @@ index 26feb8f..8378809 100644
 +            if not set or not restored then paintFailed = true end
              if not ok then
                  okd = false
-@@ -805,4 +887,5 @@ function Screen.new(log: (string) -> ()): any
+@@ -805,4 +895,5 @@ function Screen.new(log: (string) -> ()): any
              return false
          end
 +        if touch and not pcall(navigate, e, v) then release(); touch = nil end
@@ -1381,10 +1503,10 @@ index 26feb8f..8378809 100644
      end
 diff --git a/tests/phone_touch.luau b/tests/phone_touch.luau
 new file mode 100644
-index 0000000..1c40ad7
+index 0000000..6b563aa
 --- /dev/null
 +++ b/tests/phone_touch.luau
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,262 @@
 +-- Assemble the two placeholders below with ifruit_phone.luau and the actual
 +-- vicenet_phone_screen.luau. This uses fake game APIs and no companion server.
 +local surface, entity, overlay, fail, skipped = 19, "handset", false, false, false
@@ -1422,7 +1544,7 @@ index 0000000..1c40ad7
 +            elseif t == "ifruit_vicenet_applied" then applied = f end end,
 +        emit=function(t, e)
 +            if t == "ifruit:page_v1" then
-+                if e.action_seq then table.insert(receipts, e) else page = e end
++                if e.action_seq or e.scroll_seq then table.insert(receipts, e) else page = e end
 +            end
 +            if t == "ifruit_vicenet_touch" then
 +                if e.k=="cancel" then cancelled=e else table.insert(sent, e) end
@@ -1469,11 +1591,11 @@ index 0000000..1c40ad7
 +    assert(page and page.open and page.target==84 and page.app=="vicenet" and page.settle_home_back)
 +end
 +local seq = 0
-+local function queue(k, x, y, held)
++local function queue(k, x, y, held, rows)
 +    seq += 1
 +    receiver({
 +        kind=k, target=84, challenge=62, revision=page.revision, app=page.app,
-+        seq=seq, x=x and x/618, y=y and y/1080, held_ms=held,
++        seq=seq, x=x and x/618, y=y and y/1080, held_ms=held, rows=rows,
 +    })
 +end
 +local function check(k, row)
@@ -1573,10 +1695,20 @@ index 0000000..1c40ad7
 +tick(2)
 +applied(returned)
 +assert(#receipts==2 and receipts[2].action_seq==seq and receipts[2].challenge==62)
++assert(page.swipe_rows)
++queue("scroll", nil, nil, nil, -5)
++tick()
++local older=check("scroll_up",5)
++tick(3)
++applied(older+1)
++assert(#receipts==2)
++applied(older)
++applied(older)
++assert(#receipts==3 and receipts[3].scroll_seq==seq and not receipts[3].action_seq)
 +v=contacts(15, 1)
 +v.touchMode="back"
 +ready()
-+assert(page.back_only)
++assert(page.back_only and not page.swipe_rows)
 +ignored("up")
 +ignored("tap", 150, 170)
 +queue("back")
@@ -1593,9 +1725,16 @@ index 0000000..1c40ad7
 +assert(not page.open)
 +v=contacts(17,1)
 +ready()
++queue("scroll", nil, nil, nil, 3)
++tick()
++local moved=check("scroll_down",3)
++tick()
++assert(#receipts==3)
 +queue("tap", 150, 170)
 +entity=nil
 +assert(not screen.tick(.016, v) and not page.open and #sent==0)
++applied(moved)
++assert(#receipts==3)
 +entity="handset"
 +badTarget=true
 +tick()
@@ -1617,7 +1756,7 @@ index 0000000..1c40ad7
 +end
 +screen=screenModule().new(noop)
 +ready()
-+assert(not page.action_receipts)
++assert(not page.action_receipts and not page.swipe_rows)
 +queue("back")
 +tick()
 +assert(#sent==1 and sent[1].k=="back" and not sent[1].ticket)

@@ -1331,6 +1331,46 @@ fn an_action_in_a_probe_slot_can_confirm_a_hit_after_a_slow_tick() {
 }
 
 #[test]
+fn worker_scroll_waits_for_the_same_page_without_replaying_or_extending_the_click() {
+    for (elapsed, replaced, expected) in
+        [(407, false, true), (450, false, false), (407, true, false)]
+    {
+        let (mut s, mut page, start) = slow_page();
+        page.action_receipts = true;
+        page.swipe_rows = true;
+        let challenge = page.challenge;
+        let ready = start + PROBE;
+        assert!(s.acknowledge(page, ready));
+        s.touch(Some((0.5, 0.8, true)), None);
+        s.touch(Some((0.5, 0.56, false)), None);
+        let sent = ready + Duration::from_millis(288);
+        s.queue.front_mut().unwrap().1 = sent;
+        let action = s.tick(Some(SCREEN), sent).unwrap();
+        assert_eq!(action["rows"], 3);
+        let receipt = ScrollReceipt {
+            app: "shop".into(),
+            target: SCREEN.id,
+            challenge,
+            revision: 1,
+            scroll_seq: 1,
+        };
+        let late = sent + Duration::from_millis(211);
+        assert_eq!(probe(&mut s, SCREEN, late), challenge);
+        assert!(!s.confirm_scroll(&receipt, late));
+        let reply = serde_json::from_value::<Page>(json!({"target":SCREEN.id, "app":"shop",
+            "challenge":challenge,"revision":if replaced {2} else {1}, "open":true,
+            "action_receipts":true,"swipe_rows":true,"probe_seq":action["probe_seq"]}))
+        .unwrap();
+        assert_eq!(s.acknowledge(reply, late), replaced);
+        let at = sent + Duration::from_millis(elapsed);
+        assert_eq!(s.confirm_dispatch(SCREEN.id, challenge, 1, 1, at), None);
+        assert_eq!(s.confirm_scroll(&receipt, at), expected);
+        assert!(!s.confirm_scroll(&receipt, at));
+        assert!(s.queue.is_empty());
+    }
+}
+
+#[test]
 fn physical_navigation_is_scoped_to_live_pages_and_never_enable_input() {
     let (mut s, challenge, now) = connected();
     let mut event = LocalNavigation {

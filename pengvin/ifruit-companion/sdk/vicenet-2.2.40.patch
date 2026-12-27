@@ -1,9 +1,9 @@
 diff --git a/ViceNet/companion/ifruit_touch_test.go b/ViceNet/companion/ifruit_touch_test.go
-index 1442d6f..89f2e14 100644
+index aa58e74..6d3db60 100644
 --- a/ViceNet/companion/ifruit_touch_test.go
 +++ b/ViceNet/companion/ifruit_touch_test.go
-@@ -329,2 +329,18 @@ func TestIFruitRetireAndReopen(t *testing.T) {
- 	}
+@@ -392,2 +392,29 @@ func TestIFruitSwipe(t *testing.T) {
+ 	click()
  }
 +
 +func TestIFruitMissionRow(t *testing.T) {
@@ -21,18 +21,52 @@ index 1442d6f..89f2e14 100644
 +		t.Fatal("tap on a tagged row did not open its conversation")
 +	}
 +}
++
++func TestIFruitFilteredNotes(t *testing.T) {
++	touchFixture(t)
++	touchInput(touchFrame(t, "list"), "row", 2)
++	note := PhoneMsg{From: "event", Source: "in-person", Text: "Seen at the pier"}
++	phoneData.Threads[phoneKey] = []PhoneMsg{note, note, {Text: "Latest"}}
++	touchInput(touchFrame(t, "thread"), "scroll_up", 5)
++	if phoneScroll != 1 {
++		t.Fatal("scrolled past the last visible note")
++	}
++}
 diff --git a/ViceNet/companion/phoneapp.go b/ViceNet/companion/phoneapp.go
-index aca8c56..60c4318 100644
+index aca8c56..7aab49e 100644
 --- a/ViceNet/companion/phoneapp.go
 +++ b/ViceNet/companion/phoneapp.go
-@@ -190,5 +190,5 @@ func phoneViewLocked(now time.Time) string {
+@@ -161,4 +161,12 @@ func pvSel(on bool, k string) string {
+ }
+ 
++func phoneDisplayThread() []PhoneMsg {
++	msgs := stamped(forPlayer(thread(phoneKey))) // (2.2.23)
++	if phoneFromTile {
++		msgs = phoneParts(msgs)
++	}
++	return msgs
++}
++
+ // phoneViewLocked: the current phone page (uiMu held, like drawPhone).
+ func phoneViewLocked(now time.Time) string {
+@@ -190,5 +198,5 @@ func phoneViewLocked(now time.Time) string {
  				tag = "Mission"
  			}
 -			items = append(items, pvItem(pvSel(i == cursor[pgPhone], "c"), c.Name, phoneText(s), fmt.Sprint(c.Unread), tag, "0"))
 +			items = append(items, pvItem(pvSel(i == cursor[pgPhone], "c"), c.Name, phoneText(s), fmt.Sprint(c.Unread), tag, "0", b01(contactTap(c.Key))))
  		}
  		hint = "Up/Down choose · Enter open · Del remove · Backspace close"
-@@ -342,4 +342,7 @@ func phoneViewLocked(now time.Time) string {
+@@ -255,8 +263,5 @@ func phoneViewLocked(now time.Time) string {
+ 			items = append(items, pvItem("n", fmt.Sprintf("(%d newer below)", phoneScroll), "dim"))
+ 		}
+-		msgs := stamped(forPlayer(thread(phoneKey))) // (2.2.23)
+-		if phoneFromTile {
+-			msgs = phoneParts(msgs)
+-		}
++		msgs := phoneDisplayThread()
+ 		end := len(msgs) - phoneScroll
+ 		if end < 0 {
+@@ -342,4 +347,7 @@ func phoneViewLocked(now time.Time) string {
  	c := C()
  	items = append(items, pvItem("g", c.PhoneGlassFoot, c.PhoneGlassCar, c.PhoneGlassFP))
 -	return strings.Join(append([]string{pvItem(title, sub, hint, st, gameClock(), asciiOnly(hRole), b01(hMgr), b01(phoneFromTile))}, items...), "\x1D") // (2.0.65) + the time; (2.1.61) + role, manager

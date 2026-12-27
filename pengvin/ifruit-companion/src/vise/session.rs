@@ -381,12 +381,21 @@ impl Session {
         }
         Some((self.feedback?, now.saturating_duration_since(self.sent?)))
     }
+    // A worker can take two slow frames to confirm a hit or scroll.
+    // A page heartbeat keeps the owner live, never the receipt itself.
+    fn receipt_cue(&self, now: Instant) -> Option<Cue> {
+        if !self.owner.as_ref()?.action_receipts {
+            return self.recent_cue(now);
+        }
+        let (cue, age) = self.pending_cue(now)?;
+        (age < TIMEOUT).then_some(cue)
+    }
     // A highlight can change long before the final sprite batch arrives.
     // Accept a receipt only for the exact scroll still awaiting a result.
     pub(super) fn confirm_scroll(&mut self, receipt: &ScrollReceipt, now: Instant) -> bool {
         if self.scroll_pending
             && self.seq == receipt.scroll_seq
-            && self.recent_cue(now) == Some(Cue::Move)
+            && self.receipt_cue(now) == Some(Cue::Move)
             && self.owner.as_ref().is_some_and(|p| {
                 p.swipe_rows
                     && p.target == receipt.target
@@ -434,12 +443,7 @@ impl Session {
         {
             return None;
         }
-        // An exact hit can take two slow frames to reach the worker.
-        // A page heartbeat keeps the owner live, never the receipt itself.
-        let (cue, age) = self.pending_cue(now)?;
-        if age >= TIMEOUT {
-            return None;
-        }
+        let cue = self.receipt_cue(now)?;
         self.feedback = None;
         Some(cue)
     }
@@ -503,7 +507,7 @@ impl Session {
             && self.answered.is_some_and(|seq| seq != self.probe_seq)
     }
     fn begin_recheck(&mut self, waiting: Recheck) {
-        if self.owner.as_ref().is_some_and(|page| page.action_receipts) && !self.scroll_pending {
+        if self.owner.as_ref().is_some_and(|page| page.action_receipts) {
             // A hit already sent to a worker may still be confirmed
             // after the page check. Never requeue or resend the action.
             self.clear_pending();

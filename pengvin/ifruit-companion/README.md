@@ -82,7 +82,7 @@ Keyboard and controller actions in the Apps folder, ViceGarage, The Contractor, 
 
 In VI-Stance, pressing a preset starts a hold. Android clicks once when the mod accepts Apply on release or Save on a long hold. Repeating adjustments click as the mod accepts them. The F6 panel stays silent. FruitBridge reports navigation in its launcher and microphone picker only. Keys sent to the Android provider stay private.
 
-In ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes, a vertical swipe moves up to five rows on release and stops at the ends of the list. Slide back to your starting point to cancel. Wait for the new highlight before using Select. [Menus with row swipes](VISE.md#scrolling-a-list) require the current `route_id` for input.
+In ViceGarage, The Contractor, TRAP, Boat Hoes, Trailer Hoes and the optional ViceNet touch build, a vertical swipe moves up to five rows on release and stops at the ends of the list. Slide back to your starting point to cancel. Wait for the new highlight before using Select. [Menus with row swipes](VISE.md#scrolling-a-list) require the current `route_id` for input.
 
 When status reports `scoped_input`, copy its numeric `route_id` into every button, sequence and touch request over HTTP or WebSocket. Keep the original ID for the entire gesture, including release or cancellation. Discard pending gestures when the ID changes. A stale request returns `stale_route`. A late cancellation succeeds without affecting the new screen. Managed apps require the ID even on older hosts. Other menus still accept clients that omit the ID, with less protection against delayed requests.
 
