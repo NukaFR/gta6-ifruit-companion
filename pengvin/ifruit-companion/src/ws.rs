@@ -408,10 +408,20 @@ fn handle_command(
     result.err().and_then(|e| rejection(&cmd.t, e.1))
 }
 
-async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, bridge: Arc<Bridge>) {
+async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    bridge: Arc<Bridge>,
+    preview: bool,
+) {
     let touch = server::TouchSession::new(&bridge);
     let mut status_rx = bridge.status_tx.subscribe();
     let mut sounds = bridge.sounds.subscribe();
+    let mut cards = preview.then(|| bridge.preview_tx.subscribe());
+    if let Some(rx) = cards.as_mut()
+        && rx.borrow().len() > 5
+    {
+        rx.mark_changed();
+    }
     let mut frame_buf = FrameReader::default();
     // Push the current snapshot immediately on connect.
     let initial = status_message(&bridge);
@@ -465,6 +475,14 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, bridge: A
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
+            }
+            image = async {
+                let Some(rx) = cards.as_mut() else { return std::future::pending().await; };
+                rx.changed().await.ok()?;
+                Some(rx.borrow_and_update().clone())
+            } => {
+                let Some(image) = image else { break };
+                if send_frame(&mut stream, 0x2, &image).await.is_err() { break; }
             }
             changed = status_rx.changed() => {
                 if changed.is_err() {
@@ -556,6 +574,10 @@ pub async fn upgrade(State(bridge): State<Arc<Bridge>>, req: HttpRequest) -> Res
         )
             .into_response();
     };
+    let preview = req
+        .headers()
+        .get("x-ifruit-preview")
+        .is_some_and(|v| v == "1");
     let accept = accept_key(&key);
     let Ok(accept_hdr) = HeaderValue::from_str(&accept) else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -563,7 +585,7 @@ pub async fn upgrade(State(bridge): State<Arc<Bridge>>, req: HttpRequest) -> Res
     let on_upgrade = hyper::upgrade::on(req);
     tokio::spawn(async move {
         if let Ok(upgraded) = on_upgrade.await {
-            run_session(TokioIo::new(upgraded), bridge).await;
+            run_session(TokioIo::new(upgraded), bridge, preview).await;
         }
     });
     Response::builder()
@@ -678,7 +700,7 @@ mod tests {
                 let mut expected = encode_frame(1, status_message(&bridge).as_bytes());
                 tokio::time::timeout(
                     Duration::from_secs(1),
-                    run_session(&mut stream, Arc::clone(&bridge)),
+                    run_session(&mut stream, Arc::clone(&bridge), false),
                 )
                 .await
                 .unwrap();
@@ -1507,13 +1529,18 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn session_pushes_initial_status_and_handles_ping_and_close() {
+        check_session(false).await;
+        check_session(true).await;
+    }
+
+    async fn check_session(preview: bool) {
         let bridge = Arc::new(Bridge::new(server::Config::test_config()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let b = Arc::clone(&bridge);
         let task = tokio::spawn(async move {
             let (sock, _) = listener.accept().await.unwrap();
-            run_session(sock, b).await;
+            run_session(sock, b, preview).await;
         });
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         // Read initial status frame.
@@ -1533,6 +1560,21 @@ mod tests {
         let val: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(val["t"], "status");
         assert_eq!(val["ws"], true);
+
+        assert_eq!(bridge.preview_tx.receiver_count(), usize::from(preview));
+        // Older clients must get the sound next, with no binary traffic.
+        for packet in [b"IFPV1example".as_slice(), b"IFPV1"] {
+            bridge
+                .preview_tx
+                .send_replace(axum::body::Bytes::from_static(packet));
+            if preview {
+                read_exact(&mut client, &mut hdr).await.unwrap();
+                assert_eq!(hdr, [0x82, packet.len() as u8]);
+                let mut payload = vec![0; packet.len()];
+                read_exact(&mut client, &mut payload).await.unwrap();
+                assert_eq!(payload, packet);
+            }
+        }
 
         // A phone alert is independent from the input channel and the
         // status snapshot. It also reaches a stowed Android WebSocket.

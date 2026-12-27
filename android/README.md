@@ -10,6 +10,10 @@ When a PengVIn app opens sideways, turn your Android phone to landscape. With au
 
 If the app supports **Rotate**, turning Android while the page is active also asks the game to turn that app. Opening the app, resuming, resizing a window, using split screen or turning with the controls sheet open leaves it alone. Turning during a drag cancels the gesture. Use **Rotate** in the sheet to switch the app explicitly, including with portrait lock. The game's own controls still work.
 
+## Item previews
+
+On a supported PengVIn list, tap **Preview** on the bottom handle to see the highlighted item above the controls. The image is read-only. Close the sheet to see the whole list again. A live message takes priority on the handle. [Garage Lens setup](../pengvin/ifruit-companion/sdk/README.md#garage-lens) requires a separate build.
+
 ## Messages while using iFruit
 
 On PengVIn, supported phone notifications can appear in the unused space above or beside the live picture. If the picture fills the display, the controls handle shows a short preview. Tap the handle to read more above the controls while the message is current. The game image and touch targets stay in place.

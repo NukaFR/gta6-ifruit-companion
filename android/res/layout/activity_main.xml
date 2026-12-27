@@ -116,6 +116,14 @@
     <FrameLayout android:id="@+id/handle" android:layout_width="148dp" android:layout_height="44dp"
         android:layout_gravity="bottom|center_horizontal" android:clickable="true" android:focusable="true"
         android:contentDescription="Phone controls" android:tooltipText="Phone controls" android:visibility="gone">
+        <LinearLayout android:id="@+id/previewHint" android:layout_width="wrap_content"
+            android:layout_height="28dp" android:layout_gravity="top|center_horizontal"
+            android:paddingHorizontal="10dp" android:gravity="center" android:background="@drawable/notice"
+            android:visibility="gone" android:importantForAccessibility="noHideDescendants">
+            <ImageView android:id="@+id/previewThumb" android:layout_width="40dp" android:layout_height="24dp"/>
+            <TextView style="@style/Label" android:text="Preview" android:textSize="13sp"
+                android:layout_marginStart="6dp" android:maxLines="1"/>
+        </LinearLayout>
         <TextView android:id="@+id/liveCompact" style="@style/Label"
             android:layout_width="match_parent" android:layout_height="match_parent"
             android:layout_marginBottom="16dp" android:background="@drawable/notice"
@@ -152,6 +160,10 @@
                 </LinearLayout>
                 <LinearLayout android:id="@+id/regularPanel" android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:orientation="vertical" android:padding="14dp">
+                    <ImageView android:id="@+id/previewImage" android:layout_width="match_parent"
+                        android:layout_height="wrap_content" android:adjustViewBounds="true" android:maxHeight="240dp"
+                        android:scaleType="fitCenter" android:layout_marginBottom="8dp" android:visibility="gone"
+                        android:contentDescription="Selected item preview" android:saveEnabled="false"/>
                     <LinearLayout style="@style/Row" android:gravity="center_vertical" android:paddingHorizontal="8dp">
                         <TextView android:id="@+id/controlsTitle" style="@style/Label"
                             android:text="iFruit" android:textStyle="bold" android:textSize="22sp"/>

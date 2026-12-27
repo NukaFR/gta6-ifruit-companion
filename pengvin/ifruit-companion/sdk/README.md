@@ -60,6 +60,27 @@ If your mod can also report cancellation, use [`ifruit:ring_v1`](../VISE.md#stop
 
 WebSocket clients receive the usual `phone_sound` with a generated ID. On `{"t":"phone_ring_stop","id":123}`, stop only an incoming ring still playing with that sound ID on that connection. A new ring or an end tone replaces the old one. The event carries no mod handle and needs no reply.
 
+## Read-only previews
+
+A mod drawing a separate card alongside a native phone list can call `Provider::preview(revision, rgba)` after a successful draw. Pass a nonzero revision and one tightly packed 720×432 RGBA8 image in row order. Change the revision when the image changes. Repeat it while visible to renew a 400 ms lease. Call `hide_preview()` on failed draws, dismissal and shutdown. The companion copies changed images before returning and sends a 360×216 JPEG to paired Android viewers that advertise preview support. No extra input target, controller action or sound is registered.
+
+Only publish while the relevant list is on screen. The companion can check the live phone route and competing providers, but only the mod knows which row owns the artwork. A preview cannot replace the phone picture or take control of an app.
+
+### Garage Lens
+
+The [local builder](build_garage_lens.py) adapts Garage Lens 0.6.0-pengvin.1 for **Scooter Bros → My Vehicles**. Use the matching development builds of the Android app and PengVIn companion. The stock Garage Lens build draws its card only on the desktop.
+
+Use Linux x86-64, Python 3.10+, Git, a C++ compiler, Rust 1.100.1 and a local PengVIn community catalog clone containing commit `0f156c3220d27042a2ae5715fb738388c809773a`. Cache the locked dependencies with `cargo fetch --locked --manifest-path garage-lens/Cargo.toml` in a trusted checkout of that revision if necessary. From this SDK directory, give the builder your catalog, original installed mod with artwork, and a new folder in a separate profile.
+
+```sh
+python3 build_garage_lens.py /path/to/pengvin-community-mods \
+    ~/.local/share/PengVIn/mods/garage-lens /path/to/test-profile/mods/garage-lens
+```
+
+On hosts with PengVIn native watches, the modified mod also observes the title’s own phone message reads. This lets it start collecting the list before the title adds vehicles and catch focus changes between script ticks. It never removes a message or skips the game’s call. Without a watch, the original Luau poll can miss the opening or show the previous row. The list highlight in the game is authoritative.
+
+The offline build checks pinned sources, tests the modified library and copies your existing PNGs and INI file. Enable VISE and just one copy of Garage Lens in the test profile. Open My Vehicles and tap **Preview** at the bottom of the phone. The original mod determines which vehicles have artwork. While browsing, its desktop canvas supplies the same card to Android. Keep the [Garage Lens MIT notice](LICENSE-Garage-Lens-MIT.txt) and accompanying licenses with local builds. This SDK distributes no Garage Lens library or artwork.
+
 ## PandaMart and Pandakea
 
 Leering’s PandaMart 7.0.1 supplies both shops. The stock mod shows a private phone picture with the renderer helper. The [local builder](build_pandamart.py) adds direct touch to a separate build of the two shops. It leaves your installed mods, saves, settings and Git checkout alone.

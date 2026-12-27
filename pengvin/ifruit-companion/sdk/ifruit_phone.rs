@@ -94,6 +94,25 @@ impl Provider {
         }
     }
 
+    /// Offer an optional 720 x 432 RGBA8 preview alongside a native phone list.
+    /// Renew only after a successful draw. Change the nonzero revision with the image.
+    /// This never takes ownership of the phone or enables controls.
+    #[allow(dead_code)]
+    pub fn preview(&'static self, revision: u64, rgba: &[u8]) {
+        if revision == 0 || rgba.len() != 720 * 432 * 4 {
+            self.hide_preview();
+            return;
+        }
+        self.0.get_or_init(find_receiver);
+        self.send(revision, rgba, 15);
+    }
+
+    /// Withdraw on hide, a failed draw or shutdown. No effect on full phone pages.
+    #[allow(dead_code)]
+    pub fn hide_preview(&'static self) {
+        self.send(0, &[], 16);
+    }
+
     /// Call every frame while displaying your own 512 x 1024 RGBA8 phone page.
     /// Use a strictly increasing nonzero revision on every change of image, controls or owner.
     pub fn show(&'static self, revision: u64, rgba: &[u8]) {

@@ -1305,6 +1305,44 @@ def test_catalog_editor(f, sounds):
     print('Keyboard message audio, preview, scoped submission, page change, cancel and clear passed', flush=True)
 
 
+def test_item_preview(f, sounds):
+    """A read-only mod card stays separate from both video and game input."""
+    active, streams = f.ws_connection, f.streams
+
+    def send(route=0, width=360):
+        data = b'IFPV1'
+        if route:
+            image = io.BytesIO()
+            Image.new('RGB', (width, 216), '#00bd89').save(image, 'JPEG')
+            data += route.to_bytes(4, 'big') + image.getvalue()
+        size = bytes([len(data)]) if len(data) < 126 else b'\x7e' + len(data).to_bytes(2, 'big')
+        active.sendall(b'\x82' + size + data)
+
+    def label():
+        return views()['handle'].get('content-desc')
+
+    before = label()
+    send(51)
+    assert label() == before
+    send(52, 361)
+    assert label() == before
+    send(52)
+    wait_for(lambda: label() == 'Preview and phone controls')
+    tap(views()['handle'])
+    ui = views()
+    assert 'previewImage' in ui and ui['previewImage'].get('clickable') == 'false'
+    assert ui['btnSelect'].get('enabled') == 'true'
+    tap(ui['previewImage'])
+    assert 'previewImage' in views() and not f.events
+    send()
+    wait_for(lambda: 'previewImage' not in views())
+    tap(views()['closeControls'])
+    wait_for(lambda: label() == before)
+    assert not f.events and f.streams == streams and active is f.ws_connection
+    sounds.expect()
+    print('Read-only preview, route, JPEG bounds, withdrawal and input isolation passed', flush=True)
+
+
 def test_live_notices(f, sounds, card):
     """Alerts must fit around the drawn, route-stamped phone without stealing a gesture."""
     active, streams = f.ws_connection, f.streams
@@ -1602,6 +1640,7 @@ def test_standby_notices(f, launch, sounds):
     f.image = HOME[:2] + b'\xff\xef\x00\x10IFRT1:00000030' + HOME[2:]
     test_waiting_notice(f, sounds)
     test_catalog_editor(f, sounds)
+    test_item_preview(f, sounds)
     test_live_notices(f, sounds, card)
     f.image, f.frame_route = HOME, None
     notice = dict(id=1, kind='notice', name='Test', body='Meet me at the marina', remaining_ms=10000)

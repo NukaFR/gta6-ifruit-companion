@@ -1,0 +1,324 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,15 @@
++#[allow(dead_code)]
++mod ifruit_phone;
++static CARD: ifruit_phone::Provider = ifruit_phone::Provider::new();
++
++unsafe extern "C" fn present_card(revision: u32, rgba: *const u8, bytes: usize) {
++    if !rgba.is_null() && bytes == 720 * 432 * 4 {
++        // Garage Lens lends this completed canvas for the callback only.
++        let pixels = unsafe { std::slice::from_raw_parts(rgba, bytes) };
++        let _ = std::panic::catch_unwind(|| CARD.preview(revision.into(), pixels));
++    }
++}
++
+ use std::ffi::{CStr, CString, c_char, c_int, c_void};
+ use std::fs::File;
+ use std::io::BufReader;
+@@ -9,6 +21,7 @@
+ use pengvin_mod::actions::{ActionId, KeyChord};
+ use pengvin_mod::config::ConfigId;
+ use pengvin_mod::input::{MOD_CTRL, MOD_SHIFT, VK_L};
++use pengvin_mod::native_watch::{NativeWatchApi, NativeWatchDesc};
+ use pengvin_mod::overlay::Overlay;
+ use pengvin_mod::{Host, NativeMod, declare_mod};
+ use vise_bridge::ViseBridgeMod;
+@@ -17,11 +30,16 @@
+ type PngDecodeFn = unsafe extern "C" fn(*const c_char, PngAllocFn, *mut c_void) -> bool;
+ 
+ unsafe extern "C" {
++    fn lens_peek_before(user: usize, op: u64, args: *const u64, argc: u32, out: *mut u64) -> bool;
++    fn lens_peek_after(user: usize, op: u64, args: *const u64, argc: u32, out: *const u64);
+     fn garage_lens_set_dirs(mod_dir: *const c_char, data_dir: *const c_char);
+     fn garage_lens_set_png_decoder(decoder: PngDecodeFn);
+     fn garage_lens_vise_plugin_init(host: *const c_void, info: *mut c_void) -> i32;
+     fn garage_lens_vise_plugin_shutdown(host: *const c_void);
+-    fn garage_lens_draw_overlay(surface: *const Overlay);
++    fn garage_lens_draw_overlay(
++        surface: *const Overlay,
++        present: unsafe extern "C" fn(u32, *const u8, usize),
++    ) -> bool;
+     fn garage_lens_toggle_enabled();
+     fn garage_lens_set_config(
+         portraits: bool,
+@@ -57,6 +75,8 @@
+ }
+ 
+ struct GarageLensMod {
++    peek: NativeWatchApi,
++    watch: std::sync::atomic::AtomicU64,
+     bridge: ViseBridgeMod,
+     cfg: Mutex<LensConfig>,
+ }
+@@ -276,6 +296,8 @@
+         }
+ 
+         Ok(Self {
++            peek: host.raw().native_watch,
++            watch: std::sync::atomic::AtomicU64::new(0),
+             bridge: ViseBridgeMod::build(
+                 host,
+                 "garage-lens",
+@@ -373,14 +395,31 @@
+         self.push_config(snap);
+ 
+         self.bridge.register_bridge();
++        let desc = NativeWatchDesc {
++            size: NativeWatchDesc::SIZE_V1_6,
++            hash: 0x0D8086C86FDC8EFC, // UIEVENTS::EVENTS_UI_PEEK_MESSAGE
++            pre: Some(lens_peek_before),
++            post: Some(lens_peek_after),
++            user: 0,
++        };
++        // On an older host, keep using the original script alone.
++        let id = unsafe { (self.peek.watch)(self.peek.ctx, &desc) };
++        self.watch.store(id, std::sync::atomic::Ordering::Release);
+         Ok(())
+     }
+ 
+     fn overlay(&self, surface: &Overlay) {
+-        unsafe { garage_lens_draw_overlay(surface as *const Overlay) };
++        if !unsafe { garage_lens_draw_overlay(surface as *const Overlay, present_card) } {
++            CARD.hide_preview();
++        }
+     }
+ 
+     fn shutdown(&self) {
++        CARD.hide_preview();
++        let id = self.watch.swap(0, std::sync::atomic::Ordering::AcqRel);
++        if id != 0 {
++            unsafe { (self.peek.unwatch)(self.peek.ctx, id) };
++        }
+         self.bridge.shutdown_bridge();
+     }
+ }
+--- a/port/plugin.cpp
++++ b/port/plugin.cpp
+@@ -35,6 +35,9 @@
+     atomic<uint64_t> frameTime{0}, maxGap{0}, watchUntil{0};
+     bool editionsOn = true;
+     int row = -1;
++    bool watching = false, sub = false;
++    int pendingRow = -1;
++    uint64_t firstFocus = 0;
+     atomic<uint64_t> pulse{0};
+     atomic<const Car*> wanted{nullptr};
+     atomic<bool> running{true}, enabled{true};
+@@ -60,6 +63,10 @@
+ fs::path g_data_dir;
+ mutex g_instance_mtx;
+ State* instance = nullptr;
++// Serializes VISE events and the title observer independently of drawing.
++mutex eventMutex;
++State* observer = nullptr;
++thread_local bool phonePeek = false;
+ 
+ struct PendingConfig {
+     bool set = false;
+@@ -128,6 +135,9 @@
+ }
+ 
+ void reset(State& s) {
++    s.watching = s.sub = false;
++    s.firstFocus = 0;
++    s.pendingRow = -1;
+     s.reader.stop();
+     s.reader.list = {};
+     s.row = -1;
+@@ -139,6 +149,7 @@
+ 
+ void VISE_CALL phoneEvent(void* ctx, vise_str_view_t name, vise_str_view_t body) noexcept try {
+     auto& s = *static_cast<State*>(ctx);
++    lock_guard eventLock(eventMutex);
+     auto topic = vise::view(name);
+     if (topic == "GLNative:test") {
+         s.testUntil = vise::view(body) == "1" ? gl_monotonic_ms() + 50000 : 0;
+@@ -152,6 +163,7 @@
+     s.pulse = gl_monotonic_ms();
+     if (topic == "GLNative:pulse") return;
+     if (topic == "GLNative:begin") {
++        if (s.watching) return; // Already armed by the title's own peek.
+         reset(s);
+         if (s.verbose()) {
+             s.maxGap = 0;
+@@ -161,10 +173,14 @@
+             s.host.log(VISE_LOG_WARN, "Garage Lens Native: vehicle observer unavailable");
+         return;
+     }
++    // The script's initial row-zero fallback can arrive after a real focus event.
++    if (s.watching && topic == "GLNative:row") return;
+     s.row = topic == "GLNative:row" ? rowNumber(vise::view(body)) : -1;
+     choose(s);
+ } catch (...) {
+-    reset(*static_cast<State*>(ctx));
++    auto& s = *static_cast<State*>(ctx);
++    lock_guard eventLock(eventMutex);
++    reset(s);
+ }
+ 
+ void detachPhone(State& s) {
+@@ -175,6 +191,7 @@
+ void VISE_CALL tick(void* ctx, double) noexcept try {
+     auto& s = *static_cast<State*>(ctx);
+     const auto now = gl_monotonic_ms();
++    lock_guard eventLock(eventMutex);
+     if (!s.reader.owned && s.pulse && now - s.pulse > 1250) {
+         s.pulse = 0;
+         reset(s);
+@@ -184,6 +201,15 @@
+         s.host.log(VISE_LOG_INFO,
+                    "Garage Lens Native: largest HUD gap in launch window " + to_string(s.maxGap.load()) + " ms");
+     }
++    if (s.firstFocus && now >= s.firstFocus) {
++        s.firstFocus = 0;
++        s.pendingRow = 0;
++    }
++    if (s.pendingRow >= 0) {
++        s.row = s.pendingRow;
++        s.pendingRow = -1;
++        choose(s);
++    }
+     auto result = s.reader.poll();
+     if (result != Reader::waiting && s.verbose())
+         s.host.log(VISE_LOG_INFO, "Garage Lens Native: capture " + to_string(s.reader.samples) + " ticks, " +
+@@ -262,6 +288,57 @@
+ 
+ extern "C" {
+ 
++// The VM may reuse the channel argument for the boolean result.
++bool lens_peek_before(size_t, uint64_t, const uint64_t* args, uint32_t argc, uint64_t*) noexcept {
++    phonePeek = args && argc >= 2 && uint32_t(args[0]) == 0xC44A10D7;
++    return false;
++}
++
++void lens_peek_after(size_t, uint64_t, const uint64_t* args, uint32_t argc, const uint64_t* out) noexcept {
++    bool ours = phonePeek;
++    phonePeek = false;
++    if (!ours || !args || argc < 2 || !out || !uint32_t(out[0])) return;
++    uint32_t msg[3]{};
++    if (!garage::safe_read(reinterpret_cast<const void*>(args[1]), msg, sizeof(msg))) return;
++    // Polling once per tick can miss an entire page or focus change. Only
++    // arm this mod's existing reader here, before the title builds its list.
++    // Leave painting, selection and logging to VISE. Never wait for a draw.
++    unique_lock events(eventMutex, try_to_lock);
++    if (!events || !observer) return;
++    State& s = *observer;
++    if (!s.enabled || !s.pulse || gl_monotonic_ms() - s.pulse > 1250) return;
++    const auto [kind, index, key] = msg;
++    if (kind == 0xB841988C) {
++        if (key == 0xE15DE0A1) {
++            if (!s.reader.owned) {
++                reset(s);
++                if (!s.reader.begin()) return;
++            }
++            s.watching = true;
++            s.sub = false;
++            s.firstFocus = gl_monotonic_ms() + 420;
++        } else if (s.watching && (key == 0x2550B557 || (s.sub && key == 0x728E4B44))) {
++            s.sub = key == 0x2550B557;
++            s.row = s.pendingRow = -1;
++            s.firstFocus = 0;
++            s.wanted = nullptr;
++            hide(s);
++        } else if (s.watching) {
++            reset(s);
++        }
++    } else if (s.watching && !s.sub && kind == 0x984750E7) {
++        s.firstFocus = 0;
++        if (key < 512 && index <= key) s.pendingRow = int(key);
++        else reset(s);
++    } else if (s.watching && kind == 0xDA4D50F6) {
++        s.row = s.pendingRow = -1;
++        s.firstFocus = 0;
++        s.wanted = nullptr;
++        hide(s);
++    }
++}
++
++
+ void garage_lens_set_dirs(const char* mod_dir, const char* data_dir) {
+     if (mod_dir && *mod_dir) g_mod_dir = mod_dir;
+     if (data_dir && *data_dir) g_data_dir = data_dir;
+@@ -300,11 +377,12 @@
+     }
+ }
+ 
+-void garage_lens_draw_overlay(const pengvin_overlay_t* surface) {
+-    if (!surface) return;
++bool garage_lens_draw_overlay(const pengvin_overlay_t* surface,
++                              void (*present)(uint32_t, const uint8_t*, size_t)) {
++    if (!surface) return false;
+     lock_guard lg(g_instance_mtx);
+     State* s = instance;
+-    if (!s) return;
++    if (!s) return false;
+ 
+     if (s->verbose()) {
+         auto stamp = gl_monotonic_ms();
+@@ -322,7 +400,7 @@
+     }
+     const auto now = gl_monotonic_ms();
+     const float W = surface->width, H = surface->height;
+-    if (W < 100.f || H < 100.f) return;
++    if (W < 100.f || H < 100.f) return false;
+ 
+     if (!note.empty() && surface->rect && surface->text) {
+         surface->rect(surface->ctx, W * 0.31f, H * 0.083f, W * 0.38f, H * 0.05f, 0.04f, 0.09f, 0.13f, 0.94f, 10.f);
+@@ -331,27 +409,30 @@
+     }
+ 
+     if (!s->enabled || !p.active || !s->pulse || now - s->pulse > 1250 || !p.pixels || p.pixels->empty())
+-        return;
++        return false;
+     if (!surface->canvas_create || !surface->canvas_update || !surface->canvas_draw)
+-        return;
++        return false;
+     if (!s->canvas) s->canvas = surface->canvas_create(surface->ctx, CW, CH);
+-    if (!s->canvas) return;
++    if (!s->canvas) return false;
+     if (s->uploaded != p.revision) {
+         if (!surface->canvas_update(surface->ctx, s->canvas,
+                                     reinterpret_cast<const uint8_t*>(p.pixels->data()),
+                                     p.pixels->size() * 4, CW * 4))
+-            return;
++            return false;
+         s->uploaded = p.revision;
+     }
+     const float width = min(H * 0.51f, W * s->widthPercent);
+     const float height = width * float(CH) / float(CW);
+     const float x = min(W * s->xPercent, W - width);
+     const float y = min(H * s->yPercent, H - height);
+-    if (surface->canvas_draw(surface->ctx, s->canvas, x, y, width, height, 1.f, 1.f, 1.f, 1.f) &&
+-        p.car && s->reported != p.revision) {
++    if (!surface->canvas_draw(surface->ctx, s->canvas, x, y, width, height, 1.f, 1.f, 1.f, 1.f))
++        return false;
++    present(p.revision, reinterpret_cast<const uint8_t*>(p.pixels->data()), p.pixels->size() * 4);
++    if (p.car && s->reported != p.revision) {
+         s->reported = p.revision;
+         if (s->verbose()) s->host.log(VISE_LOG_INFO, "Garage Lens Native: drawn " + string(p.car->id));
+     }
++    return true;
+ }
+ 
+ vise_status_t VISE_CALL garage_lens_vise_plugin_init(const vise_host_api_v1* host, vise_plugin_info_v1* info) try {
+@@ -421,7 +502,8 @@
+     s->worker = thread(workerLoop, s.get());
+     {
+         lock_guard lg(g_instance_mtx);
+-        instance = s.release();
++        lock_guard events(eventMutex);
++        observer = instance = s.release();
+     }
+     api.log(VISE_LOG_INFO, "Garage Lens 0.6.0 loaded on VISE ABI " +
+                                to_string(host->abi_major) + "." + to_string(host->abi_minor));
+@@ -435,7 +517,8 @@
+     {
+         lock_guard lg(g_instance_mtx);
+         s = instance;
+-        instance = nullptr;
++        lock_guard events(eventMutex);
++        observer = instance = nullptr;
+     }
+     if (!s) return;
+     s->running = false;

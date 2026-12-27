@@ -519,6 +519,9 @@ pub struct Bridge {
     pub latest: watch::Sender<Option<Bytes>>,
     #[cfg(unix)]
     published_route: AtomicU32,
+    #[cfg(unix)]
+    pub(crate) preview: crate::preview::Preview,
+    pub(crate) preview_tx: watch::Sender<Bytes>,
     pub status_tx: watch::Sender<StatusSnapshot>,
 }
 
@@ -601,6 +604,9 @@ impl Bridge {
             published_route: AtomicU32::new(0),
             status_tx,
             sounds: cues::Sounds::default(),
+            #[cfg(unix)]
+            preview: crate::preview::Preview::default(),
+            preview_tx: watch::channel(Bytes::from_static(b"IFPV1")).0,
             ready: AtomicBool::new(false),
             window_focused: AtomicBool::new(false),
             visible: Arc::new(AtomicBool::new(false)),
@@ -2764,6 +2770,73 @@ mod tests {
         bridge.interactive.store(true, Ordering::Release);
         bridge.window_focused.store(true, Ordering::Release);
         bridge
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_never_owns_input_and_drops_ambiguous_hidden_or_expired_cards() {
+        let b = native_phone();
+        let _viewer = b.latest.subscribe();
+        let mut frames = b.preview_tx.subscribe();
+        let pixels = [255, 0, 0, 255].repeat(720 * 432);
+        let at = Instant::now();
+        let submit = |id, rev, t| b.preview_card(id, rev, &pixels, t);
+        submit(7, 1, at);
+        assert!(b.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        let original = b.latest.borrow().clone();
+        let route = b.status_snapshot().route_id;
+        b.encode_preview(at);
+        assert!(!frames.has_changed().unwrap(), "no picture at submission");
+        b.preview_card(7, 1, &pixels[4..], at);
+        b.encode_preview(at);
+        assert!(!frames.has_changed().unwrap());
+        submit(7, 1, at);
+        b.encode_preview(at);
+        let frame = frames.borrow_and_update().clone();
+        assert_eq!(&frame[..5], b"IFPV1");
+        assert_eq!(&frame[5..9], &route.to_be_bytes());
+        assert!(frame.len() <= 65535);
+        let rgb = image::load_from_memory(&frame[9..]).unwrap().into_rgb8();
+        assert_eq!(rgb.dimensions(), (360, 216));
+        assert!(rgb.get_pixel(20, 20)[0] > 245);
+        assert_eq!(b.latest.borrow().as_ref(), original.as_ref());
+        assert_eq!(b.status_snapshot().route_id, route);
+        assert_eq!(b.pop_command(), None);
+        submit(7, 1, at);
+        submit(8, 0, at);
+        b.encode_preview(at);
+        assert!(
+            !frames.has_changed().unwrap(),
+            "repeated revision or foreign close"
+        );
+        submit(8, 1, at);
+        b.encode_preview(at);
+        assert_eq!(&frames.borrow_and_update()[..], b"IFPV1");
+        submit(7, 2, at);
+        b.encode_preview(at);
+        assert!(!frames.has_changed().unwrap(), "conflict cooldown");
+        let later = at + Duration::from_secs(1);
+        submit(7, 2, later);
+        b.encode_preview(later);
+        assert!(frames.borrow_and_update().len() > 9);
+        b.encode_preview(later + Duration::from_millis(401));
+        assert_eq!(&frames.borrow_and_update()[..], b"IFPV1");
+        submit(7, 3, later);
+        b.encode_preview(later);
+        assert!(frames.borrow_and_update().len() > 9);
+        submit(7, 0, later);
+        b.encode_preview(later);
+        assert_eq!(&frames.borrow_and_update()[..], b"IFPV1");
+        submit(7, 4, later);
+        b.set_visible(false);
+        b.set_visible(true);
+        assert!(b.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        b.encode_preview(later);
+        assert!(!frames.has_changed().unwrap(), "stale phone");
+        b.app_screen.store(true, Ordering::Release);
+        submit(7, 5, later);
+        b.encode_preview(later);
+        assert!(!frames.has_changed().unwrap(), "another app");
     }
 
     #[cfg(unix)]

@@ -116,6 +116,14 @@ final class PhoneSession {
         return changed;
     }
 
+    boolean showsPreview(long route, long now) {
+        CompanionClient.Status s = status;
+        return s != null && s.ws && s.frameRoutes && s.scopedInput && s.batchInput
+                && s.gameHooked && s.phoneVisible && s.viewer && !s.stowing && s.nativeControls()
+                && !s.gallery && !s.camera && !s.landscape && !s.promptPresent && !s.textInput
+                && route > 0 && route == s.routeId && routePresented() && live(now);
+    }
+
     boolean canSearch(long route, long now) {
         CompanionClient.Status s = status;
         return s != null && s.catalogSearch != null && route != 0 && s.routeId == route

@@ -10,6 +10,7 @@ mod phone_display;
 mod phone_state;
 mod phone_touch;
 mod phone_view;
+mod preview;
 mod provider;
 mod server;
 use server::cues;
@@ -1751,6 +1752,7 @@ fn encode_frames(host: Host, bridge: &Bridge, latest: &LatestRgba) {
 
     while !bridge.stopping.load(Ordering::Relaxed) {
         let taken = latest.take_into(&mut rgba, Duration::from_millis(200));
+        bridge.encode_preview(Instant::now());
         if bridge.stopping.load(Ordering::Relaxed) {
             break;
         }

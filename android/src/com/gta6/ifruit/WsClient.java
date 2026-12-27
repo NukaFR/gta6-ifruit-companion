@@ -27,6 +27,7 @@ final class WsClient implements Runnable {
         default void onError(WsClient owner, String reason) {}
         default void onStaleTouch(WsClient owner) {}
         default void onSound(WsClient owner, PhoneSound sound) {}
+        default void onPreview(WsClient owner, byte[] packet) {}
         void onStatus(WsClient owner, CompanionClient.Status status);
         void onState(WsClient owner, boolean open);
     }
@@ -248,6 +249,7 @@ final class WsClient implements Runnable {
                         + "Host: " + endpoint.authority + "\r\n"
                         + "Upgrade: websocket\r\n"
                         + "Connection: Upgrade\r\n"
+                        + "X-iFruit-Preview: 1\r\n"
                         + "Sec-WebSocket-Version: 13\r\n"
                         + "Sec-WebSocket-Key: " + wsKey + "\r\n"
                         + "Authorization: " + authHeader + "\r\n\r\n";
@@ -322,6 +324,10 @@ final class WsClient implements Runnable {
                     if (len > 0) HttpWire.readFully(in, payload, len);
                     if (opcode == 0x1) {
                         handleText(new String(payload, StandardCharsets.UTF_8), startedMs);
+                    } else if (opcode == 0x2 && payload.length >= 5
+                            && payload[0] == 'I' && payload[1] == 'F' && payload[2] == 'P'
+                            && payload[3] == 'V' && payload[4] == '1') {
+                        listener.onPreview(this, payload);
                     } else if (opcode == 0x9) {
                         sendFrame(0xA, payload);
                     } else if (opcode == 0x8) {

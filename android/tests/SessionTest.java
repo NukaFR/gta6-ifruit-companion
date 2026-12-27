@@ -722,7 +722,32 @@ public class SessionTest {
         }
     }
 
+    private static void previewRequiresNativePicture() {
+        PhoneSession s = new PhoneSession("", "", "");
+        CompanionClient.Status page = stamped(0xffff_ffffL);
+        page.menuTouch = false;
+        page.gameHooked = page.ws = true;
+        s.updateStatus(page, 1);
+        s.stageFrame(page.routeId, 2);
+        if (s.showsPreview(page.routeId, 3)) throw new AssertionError("undrawn preview");
+        s.presented(page.routeId, 4);
+        if (!s.showsPreview(page.routeId, 5) || s.showsPreview(1, 5))
+            throw new AssertionError("preview on wrong route");
+        page.menuTouch = true;
+        if (s.showsPreview(page.routeId, 5)) throw new AssertionError("preview over menu");
+        page.menuTouch = false;
+        page.camera = true;
+        if (s.showsPreview(page.routeId, 5)) throw new AssertionError("preview over camera");
+        page.camera = false;
+        page.gallery = true;
+        if (s.showsPreview(page.routeId, 5)) throw new AssertionError("preview over gallery");
+        page.gallery = false;
+        s.videoLost(6);
+        if (s.showsPreview(page.routeId, 7)) throw new AssertionError("preview after video loss");
+    }
+
     public static void main(String[] args) throws Exception {
+        previewRequiresNativePicture();
         callHandoff();
         folderToApp();
         appButtons();

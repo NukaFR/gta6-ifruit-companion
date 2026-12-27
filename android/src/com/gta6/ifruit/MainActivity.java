@@ -62,6 +62,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private View standby, handle, controls, sheet;
     private StandbyNotices notices;
     private LiveNotice liveNotice;
+    private PhonePreview preview;
     private PhoneAudio audio;
     private boolean standbyCapable;
     private TextView statusText, stats, setupMsg;
@@ -199,6 +200,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         handle = findViewById(R.id.handle);
         controls = findViewById(R.id.controls);
         sheet = findViewById(R.id.sheet);
+        preview = new PhonePreview(findViewById(android.R.id.content));
         stats = findViewById(R.id.stats);
         statusText = findViewById(R.id.status);
         setup = findViewById(R.id.setup);
@@ -732,6 +734,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void endSession(boolean stow) {
+        preview.clear();
         liveNotice.clear();
         notices.stop(sleeping && session != null);
         closeControls();
@@ -790,6 +793,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             @Override public void onSound(WsClient owner, PhoneSound sound) {
                 audio.receive(owner, sound);
             }
+            @Override public void onPreview(WsClient owner, byte[] packet) {
+                PhonePreview.Card card = PhonePreview.decode(packet);
+                main.post(() -> {
+                    if (owner != wsClient || current != session || !owner.isOpen()) return;
+                    preview.receive(card, current, now());
+                    updateControlFeedback(false);
+                });
+            }
             @Override public void onStatus(WsClient owner, CompanionClient.Status s) {
                 main.post(() -> {
                     // A close can transfer this socket while the push is queued.
@@ -844,6 +855,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     if (owner != wsClient || session != current) return;
                     wsOpen = open;
                     if (!open) {
+                        preview.clear();
                         closeCatalogSearch();
                         clearDraft();
                         audio.silence();
@@ -895,7 +907,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         CompanionClient.Status s = session.status;
         long elapsed = openingSince < 0 ? 0 : now() - openingSince;
         PhoneSession.ControlPhase phase = session.controlPhase(elapsed);
-        handle.setContentDescription(phase.description);
+        preview.refresh(session, now());
+        handle.setContentDescription(preview.visible() ? "Preview and phone controls" : phase.description);
         gestureHint.setText(phase == PhoneSession.ControlPhase.READY ? readyHint(s) : phase.hint);
         boolean loading = phase == PhoneSession.ControlPhase.LOADING;
         boolean delay = loading && !reveal && elapsed < 220 && viewOnlyLabel.getVisibility() != View.VISIBLE;
@@ -1016,7 +1029,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void applyStatus(PhoneSession current, boolean wasLive, CompanionClient.Status s) {
-        if (current.updateStatus(s, now())) {
+        boolean changed = current.updateStatus(s, now());
+        if (preview.visible() && !current.showsPreview(preview.route(), now())) preview.clear();
+        if (changed) {
             closeCatalogSearch();
             cancelGesture();
             fitPage(s, displayed);
@@ -1208,6 +1223,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (!live && session.status != null && session.status.frameRoutes) {
                 liveNotice.clear();
                 session.videoLost(now());
+                preview.clear();
                 closeCatalogSearch();
                 cancelGesture();
                 refreshControls(session);
