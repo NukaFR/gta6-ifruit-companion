@@ -63,7 +63,8 @@ final class LiveNotice {
             compact.setText(s.notice.name + " · " + s.notice.body);
         }
         position();
-        if (feedback && change == NoticeState.Change.SHOW && (card.isShown() || compact.isShown()))
+        if (feedback && s.notice.vibrate && change == NoticeState.Change.SHOW
+                && (card.isShown() || compact.isShown()))
             screen.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         card.removeCallbacks(expire);
         card.postDelayed(expire, state.remaining(now));

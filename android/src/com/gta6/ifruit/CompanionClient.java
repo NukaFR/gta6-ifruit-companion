@@ -40,20 +40,21 @@ public final class CompanionClient {
     static final class Notice {
         final int id, remainingMs;
         final String name, body;
-        final boolean call;
+        final boolean call, vibrate;
 
-        private Notice(int id, int remainingMs, String name, String body, boolean call) {
+        private Notice(int id, int remainingMs, String name, String body, boolean call, boolean vibrate) {
             this.id = id;
             this.remainingMs = remainingMs;
             this.name = name;
             this.body = body;
             this.call = call;
+            this.vibrate = vibrate;
         }
 
         static Notice parse(JSONObject value) {
             if (value == null) return null;
             return from(value.opt("id"), value.opt("remaining_ms"), value.opt("kind"),
-                    value.opt("name"), value.opt("body"));
+                    value.opt("name"), value.opt("body"), value.opt("vibrate"));
         }
 
         static String plain(Object value, int limit) {
@@ -72,17 +73,21 @@ public final class CompanionClient {
         }
 
         static Notice from(Object id, Object ms, Object kind, Object sender, Object message) {
+            return from(id, ms, kind, sender, message, null);
+        }
+
+        static Notice from(Object id, Object ms, Object kind, Object sender, Object message, Object vibrate) {
             if (!(id instanceof Integer) || (int)id < 1 || !(ms instanceof Integer)
                     || (int)ms < 1 || (int)ms > 10_000) return null;
             // A title ringtone carries neither an identity nor a direction.
             if ("ring".equals(kind))
-                return new Notice((int)id, (int)ms, "iFruit", "Ringing…", true);
+                return new Notice((int)id, (int)ms, "iFruit", "Ringing…", true, true);
             boolean call = "call".equals(kind);
             if (!call && !"notice".equals(kind) && !"sms".equals(kind)) return null;
             String name = plain(sender, 128);
             String body = call ? "Incoming call" : plain(message, 512);
             if (name.isEmpty() || body.isEmpty()) return null;
-            return new Notice((int)id, (int)ms, name, body, call);
+            return new Notice((int)id, (int)ms, name, body, call, call || !Boolean.FALSE.equals(vibrate));
         }
     }
 

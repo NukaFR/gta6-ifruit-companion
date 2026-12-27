@@ -41,6 +41,16 @@ public final class NoticeStateTest {
         CompanionClient.Notice ring = CompanionClient.Notice.from(6, 8000, "ring", "Unverified", "Call");
         require(ring != null && ring.call && "iFruit".equals(ring.name)
                 && "Ringing…".equals(ring.body), "ring cannot identify a caller or direction");
+        CompanionClient.Notice quiet = CompanionClient.Notice.from(7, 4000, "sms", "Test", "Hello", false);
+        require(!quiet.vibrate && sms.vibrate, "per-message opt-out");
+        require(CompanionClient.Notice.from(8, 4000, "notice", "Test", "Hello", "false").vibrate,
+                "invalid preference keeps legacy behavior");
+        require(CompanionClient.Notice.from(9, 4000, "call", "Test", "", false).vibrate,
+                "message options cannot mute a call");
+        require(state.update(quiet, 1, 1) == NoticeState.Change.SHOW, "quiet message remains visible");
+        require(state.update(quiet, 2, 2) == NoticeState.Change.KEEP, "quiet redraw");
+        require(state.update(sms, 3, 3) == NoticeState.Change.SHOW, "next message rearmed");
+        state = new NoticeState();
         handoff(sms, call);
         CompanionClient.Status first = snapshot(15, sms);
         first.standbyNotices = first.ws = true;

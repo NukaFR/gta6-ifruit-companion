@@ -52,6 +52,14 @@ local function phone_sound(cue: number)
         let head = format!("local function {name}(call: CallState)");
         edit(&mut s, &head, &format!("{head}\n    release_ring(call)"))?;
     }
+    // Retain the mod's per-message vibration choice on the existing
+    // notification. Sound and silent delivery still use their own paths.
+    edit(
+        &mut s,
+        r#"    emit("vise.phone.notify", payload)"#,
+        r#"    if o.vibrate == false then payload.vibrate = false end
+    emit("vise.phone.notify", payload)"#,
+    )?;
     if native_sms_sound {
         edit(
             &mut s,
@@ -263,7 +271,7 @@ local function native_call_show(call: CallState, rec: ContactRec?)"#,
 
 #[cfg(test)]
 pub(super) const HARNESS: &str = r#"
-local cues, sounds, files, rings = {}, {}, {}, {}
+local cues, sounds, files, rings, notices = {}, {}, {}, {}, {}
 local shown, played, ended = 1, true, true
 local reports, listener, unload, key, pad = {}, nil, nil, nil, nil
 local clock, nextID, refused = 0, 41, false
@@ -275,6 +283,7 @@ local vise = {
         pad_just_pressed = function(k) return pad == k end},
     joaat = function() return 123 end,
     events = { emit = function(topic, payload)
+        if topic == "vise.phone.notify" then table.insert(notices, payload) end
         if topic == "ifruit:sound_v1" then table.insert(cues, payload) end
         if topic == "ifruit:ring_v1" then table.insert(rings, payload) end
         if topic == "ifruit:call_v1" then table.insert(reports, payload) end
@@ -333,12 +342,17 @@ end
 
 assert(contact:notify("Private body"))
 expect("message")
-assert(contact:send_text("SMS"))
+assert(#notices == 1 and notices[1].vibrate == nil)
+assert(contact:send_text("SMS", {vibrate=false}))
+assert(#notices == 2 and notices[2].vibrate == false, "SMS opted out of vibration")
 expect("message")
 assert(#sounds == 2 and sounds[1] == 0x175D347A and sounds[2] == 0x175D347A)
 assert(contact:send_text("silent", {silent=true}))
-assert(contact:notify("muted", {sound=false}))
+assert(#notices == 2, "silent text sent a preview")
+assert(contact:notify("muted", {sound=false, vibrate=false}))
+assert(#notices == 3 and notices[3].vibrate == false, "notification opted out of vibration")
 assert(contact:notify("custom", {sound="custom.wav"}))
+assert(#notices == 4 and notices[4].vibrate == nil, "an earlier opt-out muted a later notice")
 assert(#cues == 0 and #sounds == 2 and files[1] == "custom.wav")
 assert(contact:send_text("disabled", {sound=false}))
 assert(contact:send_text("custom", {sound="sms.wav"}))

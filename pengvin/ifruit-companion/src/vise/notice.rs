@@ -21,10 +21,14 @@ struct Event {
     name: String,
     body: Option<String>,
     direction: Option<String>,
+    // Third-party events may contain unrelated fields of arbitrary type.
+    // Only the boolean false on a message changes the default.
+    #[serde(default)]
+    vibrate: Value,
 }
 
 enum Source {
-    Message,
+    Message { vibrate: bool },
     Call,
     TitleRing,
 }
@@ -220,7 +224,13 @@ impl Notices {
                 if body.is_empty() {
                     return;
                 }
-                (Source::Message, body, 4)
+                (
+                    Source::Message {
+                        vibrate: event.vibrate != false,
+                    },
+                    body,
+                    4,
+                )
             }
             CALL_STARTED if incoming => (Source::Call, String::new(), 10),
             CALL_ENDED if incoming => {
@@ -310,17 +320,21 @@ impl Notices {
 
     pub(crate) fn json(&self, now: Instant) -> Value {
         self.current(now, |id, n| {
-            json!({
+            let mut notice = json!({
                 "id": id,
                 "kind": match n.source {
-                    Source::Message => "notice",
+                    Source::Message { .. } => "notice",
                     Source::Call => "call",
                     Source::TitleRing => "ring",
                 },
                 "name": n.name,
                 "body": n.body,
                 "remaining_ms": n.until.saturating_duration_since(now).as_millis().clamp(1, 10_000) as u32,
-            })
+            });
+            if matches!(n.source, Source::Message { vibrate: false }) {
+                notice["vibrate"] = false.into();
+            }
+            notice
         }).unwrap_or(Value::Null)
     }
 }
@@ -331,6 +345,31 @@ mod tests {
 
     const MESSAGE: &str =
         r#"{"id":"contact_one","native_id":1827,"name":"Corner Shop","body":"Open now"}"#;
+
+    #[test]
+    fn only_explicit_message_opt_out_suppresses_vibration() {
+        let n = Notices::with_sequence(0);
+        let t = Instant::now();
+        for topic in [NOTIFY, PREVIEW] {
+            let mut message: Value = serde_json::from_str(MESSAGE).unwrap();
+            message["vibrate"] = false.into();
+            n.receive(topic, &message.to_string(), t);
+            let status = n.json(t);
+            assert_eq!(status["vibrate"], false);
+            assert_eq!(status["body"], "Open now");
+            assert_eq!(status["remaining_ms"], 4000);
+            for mode in [json!(true), json!("false"), Value::Null] {
+                message["vibrate"] = mode;
+                n.receive(topic, &message.to_string(), t);
+                assert!(n.json(t).get("vibrate").is_none());
+            }
+        }
+        let mut call: Value = serde_json::from_str(CALL).unwrap();
+        call["vibrate"] = false.into();
+        n.receive(CALL_STARTED, &call.to_string(), t);
+        assert!(n.json(t).get("vibrate").is_none());
+        assert_eq!(n.json(t)["kind"], "call");
+    }
 
     #[test]
     fn optional_previews_never_cover_a_call_and_legacy_guards_expire() {

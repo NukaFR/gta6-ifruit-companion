@@ -18,7 +18,7 @@ On a supported PengVIn list, tap **Preview** on the bottom handle to see the hig
 
 On PengVIn, supported phone notifications can appear in the unused space above or beside the live picture. If the picture fills the display, the controls handle shows a short preview. Tap the handle to read more above the controls while the message is current. The game image and touch targets stay in place.
 
-Previews stay off the camera, protected screens and menus that are still loading. The same expiry time follows a message from the live screen to standby. A repeated status update never plays an alert sound.
+Previews stay off the camera, protected screens and menus that are still loading. The same expiry time follows a message from the live screen to standby. A repeated status update never plays an alert sound. A mod can request a preview without vibration, even when the message still chimes. This leaves taps and later alerts unchanged.
 
 ## Standby
 

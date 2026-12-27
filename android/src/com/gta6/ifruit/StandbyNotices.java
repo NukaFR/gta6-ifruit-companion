@@ -211,7 +211,7 @@ final class StandbyNotices implements WsClient.Listener {
             previewIsCall = notice.call;
             preview = true;
             showPreview();
-            if (change == NoticeState.Change.SHOW && feedback && card.isShown())
+            if (change == NoticeState.Change.SHOW && feedback && notice.vibrate && card.isShown())
                 card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         }
         card.removeCallbacks(expire);

@@ -256,6 +256,10 @@ To check both directions, use [phone-outgoing.luau](tests/phone-outgoing.luau) b
 
 If you use PhoneComms, its ordinary notifications already reach the handset. For a custom phone notification, send a [read-only preview](sdk/README.md#standby-previews) once the game displays it.
 
+On supported PhoneComms builds, `contact:notify` and `contact:send_text` with `{vibrate = false}` suppress the Android preview vibration. The sound setting is independent. Use `{silent = true}` on `send_text` for inbox-only delivery.
+
+To test this in a disposable VISE profile, run [phone-notice-feedback.luau](tests/phone-notice-feedback.luau) with Android phone sounds and haptics enabled. Keep iFruit open until all three messages arrive, then stow it and leave the companion on standby. Each pass should show three previews. The first is quiet, the second chimes, and the last chimes and vibrates.
+
 ```luau
 vise.events.emit("ifruit:notice_v1", {
     id = "harbor", name = "Harbor Club", body = "Dock open",
