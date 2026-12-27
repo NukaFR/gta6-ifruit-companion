@@ -95,7 +95,7 @@ local function run(mode)
         tick(.01)
         assert(open and not inside and not asking and presses == 0)
     end
-    if mode == "tabs" or mode == "values" or mode == "mixed" then
+    if mode == "cars" or mode == "tabs" or mode == "values" or mode == "mixed" then
         local function sync()
             tick(.01) -- dispatch and paint
             tick(.01) -- poll the new page
@@ -117,6 +117,110 @@ local function run(mode)
         tick(1)
         sync()
         assert(tab == MOD and not reply.swipe_pages)
+        if mode == "cars" then
+            if BUILD ~= 12 then return end
+            local cars = "ViceGarageCars"
+            local function showCars(page, title, rows, focus)
+                callbacks["vicegarage.app.section"]({v=1, mod=cars, order=-1, pages=true,
+                    page=page, title=title, rows=rows, focus=focus, said="Ready"})
+                sync()
+            end
+            local function tap(x,y)
+                send("tap", nil, nil, x, y)
+                sync()
+            end
+            local garages = {{label="Taco Bomb", open=true, select="open", state="1 of 9 spaces taken"}}
+            showCars(1, "", garages, 0)
+            tap(.07,.104) -- Cars is first by order
+            assert(tab == cars and presses == 1 and lastPress.mod == cars and lastPress.key == "open")
+            clicked()
+            showCars(2, "", garages, 0)
+            tap(.07,.104)
+            assert(presses == 1 and #clicks == 1, "reselecting the current tab reset the page")
+            local root = reply
+            send("tap")
+            send("tap")
+            sync()
+            assert(presses == 2 and lastPress.key == "enter" and lastPress.row == 0)
+            assert(#clicks == 2, "queued double tap reached the next page")
+            tap(.4,.18)
+            assert(presses == 2 and #clicks == 2, "accepted another press while the plugin was working")
+            local spaces = {}
+            for i=1,18 do spaces[i] = {label=i.." Empty"} end
+            spaces[2] = {label="2  Stays", note="The story keeps this car here."}
+            spaces[3] = {label="3  Car", open=true, select="open"}
+            showCars(3, "Taco Bomb", spaces, 2)
+            assert(at[cars] == 3 and not reply.swipe_pages, "hidden tabs or wrong focus")
+            send("accept", root)
+            sync()
+            tap(.4,.14) -- empty
+            tap(.1,.96) -- status bar
+            assert(#clicks == 2 and presses == 2 and at[cars] == 3)
+            send("adjust_left",nil,nil,.4,.3)
+            sync()
+            assert(at[cars] == 11 and tab == cars and presses == 2)
+            clicked()
+            send("adjust_right",nil,nil,.4,.3)
+            sync()
+            assert(at[cars] == 3 and tab == cars)
+            clicked()
+            send("scroll",nil,-2)
+            sync()
+            assert(at[cars] == 1 and first[cars] == 1 and moves == 1)
+            tap(.4,.214)
+            assert(inside and not asking and presses == 2, "story note became a command")
+            tap(.06,.05)
+            assert(not inside and presses == 2)
+            tap(.4,.31)
+            assert(lastPress.key == "enter" and lastPress.row == 2 and presses == 3)
+            showCars(4, "Move the Car", garages, 0)
+            tap(.4,.14)
+            assert(presses == 4 and lastPress.row == 0)
+            local choices = {{label="1  Other", select="swap them", ask="Swap with the Other?"},
+                {label="2  Empty", select="move it here"}}
+            showCars(5, "Taco Bomb", choices, 1)
+            tap(.4,.14)
+            assert(asking and not yes and presses == 4)
+            tap(.4,.38) -- No
+            assert(not asking and presses == 4)
+            tap(.4,.14)
+            local prompt = reply
+            send("tap",nil,nil,.4,.27)
+            showCars(6, "Taco Bomb", choices, 1)
+            assert(not asking and presses == 4, "stale Yes reached a different page")
+            tap(.4,.14)
+            send("tap",prompt,nil,.4,.27)
+            sync()
+            assert(asking and presses == 4)
+            tap(.4,.27) -- explicit Yes, fake bus only
+            assert(not asking and presses == 5 and lastPress.row == 0 and lastPress.key == "enter")
+            clicked()
+            showCars(7, "Taco Bomb", choices, 0)
+            tap(.4,.21)
+            assert(presses == 6 and lastPress.row == 1 and lastPress.key == "enter")
+            showCars(8, "Taco Bomb", spaces, 2)
+            tap(.06,.05)
+            assert(open and lastPress.key == "back" and lastPress.row == 0 and presses == 7)
+            clicked()
+            showCars(9, "", garages, 0)
+            send("tap")
+            physical = "tab_right"
+            tick(.01)
+            physical = nil
+            sync()
+            assert(tab == MOD and presses == 7)
+            send("adjust_right",nil,nil,.5,.8)
+            sync()
+            assert(tab == cars and lastPress.key == "open" and presses == 8)
+            tick(.6) -- no changed section from provider
+            sync()
+            assert(open)
+            send("back")
+            tick(.01)
+            assert(not open and presses == 8 and display == 35)
+            clicked()
+            return
+        end
         if mode == "values" then
             assert(reply.swipe_values)
             send("down")
@@ -342,5 +446,5 @@ local function run(mode)
     if mode == "physical" then assert(#clicks == 0) else clicked() end
     assert(not open and not reply.open and display == 35 and presses == 0, "restore phone on Back")
 end
-for _, mode in {"splash", "loading", "transition", "tabs", "values", "mixed", "physical", "lost"} do run(mode) end
+for _, mode in {"splash", "loading", "transition", "cars", "tabs", "values", "mixed", "physical", "lost"} do run(mode) end
 print("ViceGarage startup, tab gestures, sliders, confirmation, physical priority and ownership passed")

@@ -3,7 +3,7 @@
 use super::edit;
 use sha2::{Digest, Sha256};
 
-// The three providers ship the same script after the first three lines.
+// The three providers share build 10. ViceGarage 0.5 adds the Cars tab in build 12.
 // Preserve those lines: the script uses MOD to elect the active provider.
 fn shared_body<'a>(path: &str, source: &'a str) -> Option<&'a str> {
     let name = match path {
@@ -21,16 +21,23 @@ fn shared_body<'a>(path: &str, source: &'a str) -> Option<&'a str> {
     source.strip_prefix(&header)
 }
 
-pub(super) fn supported(path: &str, source: &str) -> bool {
+fn build(path: &str, source: &str) -> Option<u8> {
     const BUILD_10: &str = "94a78c9461e9082a2c70991d7f3cb5e742ad8a0f32825dadf647cef565817f6b";
-    shared_body(path, source)
-        .is_some_and(|body| format!("{:x}", Sha256::digest(body.as_bytes())) == BUILD_10)
+    const BUILD_12: &str = "beb4e27f7383e1e3d579ee2c046d8d4de4cb2b1ff1e64a3c905d022ef76ac44c";
+    let body = shared_body(path, source)?;
+    match format!("{:x}", Sha256::digest(body.as_bytes())).as_str() {
+        BUILD_10 => Some(10),
+        BUILD_12 if path == "vicegarage_app_vicegarage.luau" => Some(12),
+        _ => None,
+    }
+}
+
+pub(super) fn supported(path: &str, source: &str) -> bool {
+    build(path, source).is_some()
 }
 
 pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
-    if !supported(path, source) {
-        return None;
-    }
+    let version = build(path, source)?;
     let mut s = source.to_owned();
     edit(
         &mut s,
@@ -52,18 +59,34 @@ local function giveBack()
     edit(
         &mut s,
         "local function press(mod: string, i: number, key: string)",
-        "local dispatched = 0\nlocal function press(mod: string, i: number, key: string)",
+        "local dispatched, pending, deadline = 0, nil, 0\nlocal function press(mod: string, i: number, key: string)",
     )?;
+    // Cars processes presses on a later tick. Invalidate the old picture
+    // immediately and discard repeat taps until a fresh section arrives.
+    // Identical updates may be suppressed by the provider.
     let emit = r#"ev.emit("vicegarage.app.press", { v = V, mod = mod, row = i - 1, key = key })"#;
-    edit(&mut s, emit, &format!("{emit}\n    dispatched += 1"))?;
+    edit(
+        &mut s,
+        emit,
+        &format!(
+            r#"local section = sections[mod]
+    if section and section.pages then
+        pending, deadline = section, since + 0.5
+        revision += 1
+    end
+    {emit}
+    dispatched += 1"#
+        ),
+    )?;
     // The plugin sends a fresh section when its rows or permissions change.
     for anchor in ["sections[p.mod] = p", "sections[p.mod] = nil"] {
         edit(&mut s, anchor, &format!("revision += 1\n    {anchor}"))?;
     }
     edit(
         &mut s,
-        "local function listPage(s: any, all: { any })",
-        r#"local function page()
+        "local GAP = 14",
+        r#"local GAP = 14
+local function page()
     local level = if asking then "ask" elseif inside then "detail" else "list"
     -- Select depends on the current highlight. Row taps also depend on
     -- which part of the list was visible when the press began.
@@ -73,9 +96,7 @@ end
 
 local function hit(x, y, w, h, kind, index)
     table.insert(hits, {x=x, y=y, right=x+w, bottom=y+h, kind=kind, index=index})
-end
-
-local function listPage(s: any, all: { any })"#,
+end"#,
     )?;
     edit(
         &mut s,
@@ -99,8 +120,9 @@ local function listPage(s: any, all: { any })"#,
     )?;
     edit(
         &mut s,
-        "local function head(t: string)",
-        "local function head(t: string)\n    hit(LEFT - 12, 32, 48, 52, \"back\", nil)",
+        r#"    Draw.shape("chevron_left", LEFT - 6, 42, 32, 32, WHITE)"#,
+        r#"    hit(LEFT - 12, 32, 48, 52, "back", nil)
+    Draw.shape("chevron_left", LEFT - 6, 42, 32, 32, WHITE)"#,
     )?;
     edit(
         &mut s,
@@ -166,9 +188,18 @@ local function pollRemote(s, all, r)
     -- flushes old actions without discarding the live surface challenge.
     if waiting and layout ~= current then return end
     -- On a list, the painted arrows take precedence over tab navigation.
-    gestures.swipe_pages = not waiting and s ~= nil and r == nil and #all > 1
+    gestures.swipe_pages = not waiting and s ~= nil and r == nil and #all > 1 and clean(s.title) == ""
     gestures.swipe_values = not waiting and not asking and s ~= nil and "on_page"
-    return handset.poll(surface, layout, waiting)
+    local action, confirm = handset.poll(surface, layout, waiting)
+    if pending and sections[pending.mod] ~= pending then pending = nil end
+    if pending and s == pending and not waiting then
+        if since >= deadline then
+            pending = nil
+            revision += 1
+        end
+        return
+    end
+    return action, confirm
 end
 local function resolve(action, s, all, r)
     if not action then return end
@@ -185,6 +216,16 @@ local function resolve(action, s, all, r)
     local turn = if adjusting and gestures.swipe_pages
         then (if action.kind == "adjust_left" then "tab_right" else "tab_left") else nil
     local x, y = action.x * (1080 * W / H), action.y * 1080
+    -- In a garage the tabs disappear. A horizontal flick across the list
+    -- uses the plugin's eight-space jump, including over an empty space.
+    if adjusting and s.pages and not gestures.swipe_pages and not r and not asking then
+        local top = if clean(s.title) ~= "" then 112 else TOP
+        local bottom = if clean(s.said) ~= "" then BOTTOM - 62 else BOTTOM
+        if x >= LEFT and x < LEFT + WIDE and y >= top and y < bottom then
+            return if action.kind == "adjust_left" then "right" else "left"
+        end
+        return
+    end
     -- A control painted inside a card takes priority over the card.
     for i = #hits, 1, -1 do
         local h = hits[i]
@@ -285,6 +326,27 @@ end
 
 local function start(dt: number)"#,
     )?;
+    if version == 12 {
+        let jump = r#"at[tab] = math.clamp(at[tab] + (if side == "right" then 8 else -8), 1, math.max(1, #s.rows))"#;
+        edit(
+            &mut s,
+            jump,
+            &format!("{jump}\n            if confirm and page() ~= layout then confirm() end"),
+        )?;
+        // Match the original tab buttons, which reset Cars to its first
+        // page. Only a change of tab should send the open command.
+        edit(
+            &mut s,
+            "if section.mod == h.index then tab = h.index return \"switched\" end",
+            r#"if section.mod == h.index then
+                        if tab ~= h.index then
+                            tab = h.index
+                            comes(section)
+                        end
+                        return "switched"
+                    end"#,
+        )?;
+    }
     Some(s)
 }
 

@@ -80,7 +80,7 @@ On PengVIn, open **Apps** to use supported VISE menus, or tap icons on the uprig
 | Mod | Companion support |
 | --- | --- |
 | **VISE Apps folder** | Tap icons or page dots; swipe left/right between pages. |
-| **ViceGarage** *(+ Boats & Pics)* | Tap lots, drag price sliders and arrow settings, scroll lists and swipe across tabs. Keeps its own purchase confirmations. |
+| **ViceGarage** *(+ Boats & Pics)* | Browse garages, move or swap cars in the Cars tab, tap lots and drag price sliders. Keeps ViceGarage’s confirmations. |
 | **The Contractor** | Tap and scroll contracts, back out early on **Loading… · Back**, press **Back to cancel** an untouched binding in Controls, and receive live job texts. |
 | **VICEHUSTLING (TRAP)** | Tap or swipe between tabs, scroll lists, and reply to timed **TRAP** requests straight from standby. |
 | **Palmshift and VI-Stance** | Tap car cards, filters, search and presets; swipe catalog pages in Palmshift and hold presets in VI-Stance to save. |

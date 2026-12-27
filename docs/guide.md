@@ -183,6 +183,8 @@ In **Apps**, **TRAP**, the **Palmshift** catalog and a **ViceGarage** list with 
 
 In **ViceGarage**, drag left or right on a price slider or a setting with arrows and lift to change it by one step. The row where you start the drag wins, even when a different button is highlighted. To switch tabs, swipe across the tab bar, a lot or an empty area. Dragging across a purchase button leaves the value alone.
 
+In **ViceGarage 0.5**, tap **Cars** and choose a garage. Inside a garage, swipe left to jump forward eight spaces or right to go back eight. Tap a car to choose its destination garage, then tap the space you want. **An empty destination moves the car immediately.** For an occupied space, review the swap and choose Yes or No. The arrow in the upper left goes back one page. Wait for the garage to update after each choice.
+
 In **Palmshift**, swipe across the car photos to change pages. Drag across the category name at the top to change categories. In **Filters**, drag left or right on Category, Make, Sort, Favorites, Budget or Language to adjust that row. Palmshift 2.0.0-pengvin.1 also has a **Prices** row. Drag right to raise catalog prices by 10 percentage points or left to lower them. The setting ranges from 10% to 500%. Swipe up or down to move the highlight in the catalog or filters. Tap a car to inspect it.
 
 On Android, the 512×1024 picture keeps its proportions. Tall screens extend the page colours into the top and bottom margins. Unfolded displays can have space at the sides. For a sideways PengVIn app, turn the handset to landscape. The handle moves into the right margin when it fits. With portrait lock, hold the handset with its top edge pointing left. See [Android display and rotation](../android/README.md#live-display).
