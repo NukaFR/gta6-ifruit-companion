@@ -46,7 +46,7 @@ final class WsClient implements Runnable {
     private volatile boolean running = true;
     private volatile boolean open;
     private volatile long openedAfter;
-    private volatile long editorRoute;
+    private volatile long editorRoute, searchRoute;
     private volatile PhonePrompt.Stream prompts = new PhonePrompt.Stream();
     private volatile Socket activeSocket;
     private volatile OutputStream activeOut;
@@ -75,6 +75,7 @@ final class WsClient implements Runnable {
 
     void receiveStatus(CompanionClient.Status status, long frameAge) {
         if (frameAge < 0 || frameAge > 500) status.endedCallId = 0;
+        searchRoute = status.catalogSearch != null ? status.routeId : 0;
         editorRoute = status.textInput ? status.routeId : 0;
         status.phonePrompt = prompts.refresh(status.phonePrompt, status.receivedAt, frameAge);
         listener.onStatus(this, status);
@@ -118,6 +119,18 @@ final class WsClient implements Runnable {
         Delivery result = sendFrame(0x1, json.getBytes(StandardCharsets.UTF_8));
         if (result == Delivery.UNKNOWN) listener.onError(this, "delivery_unknown");
         return result;
+    }
+
+    // Replace a single filter. Never forward IME keystrokes or retry on a new socket.
+    boolean sendSearch(CompanionClient.Status page, String draft, BooleanSupplier active) {
+        if (!PhoneSession.validSearch(draft)) return false;
+        synchronized (writeLock) {
+            if (page.catalogSearch == null || page.routeId == 0 || !currentStatus(page)
+                    || searchRoute != page.routeId || !active.getAsBoolean()) return false;
+            String json = "{\"t\":\"catalog_search\",\"route_id\":" + page.routeId
+                    + ",\"text\":\"" + draft.toUpperCase(java.util.Locale.ROOT) + "\"}";
+            return sendFrame(0x1, json.getBytes(StandardCharsets.UTF_8)) == Delivery.SENT;
+        }
     }
 
     // Field edits belong to this connection and never fall back to HTTP.
@@ -262,7 +275,7 @@ final class WsClient implements Runnable {
                 }
 
                 synchronized (writeLock) { activeOut = out; }
-                editorRoute = 0;
+                editorRoute = searchRoute = 0;
                 openedAfter = CompanionClient.Status.latestReceipt();
                 open = true;
                 backoffMs = 400;

@@ -16,6 +16,17 @@ const RECHECK: Duration = Duration::from_millis(200);
 const LIMIT: usize = 12;
 const ROW_STEP: f32 = 0.067;
 
+// Public catalog filters only. Bounds are thousandths of the upright
+// texture. Never use the shared VISE event bus for private editing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CatalogBox {
+    left: u16,
+    top: u16,
+    right: u16,
+    bottom: u16,
+}
+
 #[derive(Deserialize, Debug, PartialEq, Eq)]
 pub(crate) struct Page {
     app: String,
@@ -29,6 +40,8 @@ pub(crate) struct Page {
     back_only: bool,
     #[serde(default)]
     key_capture: bool,
+    #[serde(default)]
+    catalog_search: Option<CatalogBox>,
     #[serde(default)]
     swipe_pages: bool,
     #[serde(default)]
@@ -121,6 +134,7 @@ pub(crate) struct Session {
     // extend it, even if we keep retrying the probe while waiting for a reply.
     deadline: Option<Instant>,
     owner: Option<Page>,
+    search: Option<(u64, String, Instant)>,
     // Generation and logical orientation. Private providers have no
     // orientation signal, so only registered apps can set the second field.
     provider: Option<(u64, bool)>,
@@ -155,6 +169,7 @@ impl Session {
                 tap_select: false,
                 back_only: false,
                 key_capture: false,
+                catalog_search: None,
                 swipe_pages: false,
                 swipe_rows: false,
                 swipe_values: false,
@@ -180,6 +195,7 @@ impl Session {
     }
     fn clear_pending(&mut self) {
         self.discard_hit();
+        self.search = None;
         self.queue.clear();
         self.finger = None;
     }
@@ -209,6 +225,7 @@ impl Session {
     pub(crate) fn requires_route(&self) -> bool {
         self.provider.is_some()
             || self.back_only()
+            || self.catalog_box().is_some()
             || self
                 .owner
                 .as_ref()
@@ -250,6 +267,40 @@ impl Session {
             .as_ref()
             .is_some_and(|page| page.settle_home_back)
     }
+    pub(crate) fn catalog_box(&self) -> Option<CatalogBox> {
+        let p = self.owner.as_ref()?;
+        let b = p.catalog_search?;
+        (self.active()
+            && p.action_receipts
+            && !p.tap_select
+            && !p.back_only
+            && !p.key_capture
+            && self.display.is_some_and(|d| d.width < d.height)
+            && b.left < b.right
+            && b.top < b.bottom
+            && b.right <= 1000
+            && b.bottom <= 1000)
+            .then_some(b)
+    }
+
+    pub(crate) fn search(&mut self, socket: u64, query: String) -> bool {
+        if self.catalog_box().is_none()
+            || self.touching()
+            || !self.queue.is_empty()
+            || self.search.is_some()
+        {
+            return false;
+        }
+        self.search = Some((socket, query, Instant::now()));
+        true
+    }
+
+    pub(crate) fn disconnect_search(&mut self, socket: u64) {
+        if self.search.as_ref().is_some_and(|q| q.0 == socket) {
+            self.search = None;
+        }
+    }
+
     pub(crate) fn touching(&self) -> bool {
         self.finger.is_some()
     }
@@ -371,6 +422,7 @@ impl Session {
                     p.tap_select,
                     p.back_only,
                     p.key_capture,
+                    p.catalog_search,
                     p.swipe_pages,
                     p.swipe_rows,
                     p.swipe_values,
@@ -749,6 +801,28 @@ impl Session {
 
     fn next_action(&mut self, target: i32, now: Instant) -> Option<Value> {
         self.owner.as_ref()?;
+        if let Some((socket, query, at)) = self.search.take()
+            && now.saturating_duration_since(at) < Duration::from_millis(200)
+            && self.catalog_box().is_some()
+            && !self.touching()
+            && self.queue.is_empty()
+        {
+            // Delivered once. Only a receipt from the owning page confirms it.
+            self.discard_hit();
+            self.seq = self.seq.wrapping_add(1);
+            self.sent = Some(now);
+            self.scroll_pending = false;
+            self.feedback_socket = Some(socket);
+            self.feedback_is_tap = false;
+            self.feedback = Some(Cue::Select);
+            let probe = self.next_probe_seq();
+            let owner = self.owner.as_ref()?;
+            return Some(
+                json!({"app":owner.app,"revision":owner.revision,"target":target,
+                "challenge":self.challenge,"seq":self.seq,"probe_seq":probe,
+                "kind":"catalog_search","query":query}),
+            );
+        }
         let a = self.pop(now)?;
         let owner = self.owner.as_ref()?;
         let mut event = json!({"app":owner.app,"revision":owner.revision,"target":target,"challenge":self.challenge,

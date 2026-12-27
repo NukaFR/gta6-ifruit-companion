@@ -20,7 +20,7 @@ mod trap;
 mod trap_offer;
 mod trap_ring;
 pub(crate) use notice::Notices;
-pub(crate) use session::{Page, Session};
+pub(crate) use session::{CatalogBox, Page, Session};
 pub(crate) use standby::Actions;
 
 use crate::server::Bridge;

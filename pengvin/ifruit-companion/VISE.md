@@ -72,6 +72,31 @@ For a worker, keep the callback with its request and invoke it on the script thr
 
 For a native worker running inside the same PengVIn process on Linux x86-64, `step` also returns a fifth value, a read-only receipt. Forward it with the action. After checking the original frame and hit, call `Provider::confirm_action(target, challenge, revision, action_seq)` from [the native SDK](sdk/ifruit_phone.rs) with the four numeric fields from that receipt. This avoids waiting for another script tick. If it returns false, the original script callback can still try to confirm the same action. The host accepts it at most once. The receipt grants no input or display access.
 
+## Android keyboard for public catalog filters
+
+A portrait touch menu can offer a search box alongside its existing controls. Use this only for public keywords. Other VISE scripts can read submitted text on the shared handset bus. Keep private messages, credentials and personal data out of this channel.
+
+Define the bounds once in thousandths of the upright picture. Keep the table unchanged while the same field is drawn. Set the option to `nil` on every other page. Include the active field and filter in your page key. Use action receipts, direct taps and a current draw key. Leave paging and other control modes off for this page.
+
+```luau
+local field = {left = 45, top = 145, right = 955, bottom = 220}
+local options = {action_receipts = true}
+local phone = require("ifruit_phone").bind("my_catalog", options)
+
+-- Before calling step on each frame
+options.catalog_search = if searching then field else nil
+allowed.catalog_search = searching
+local kind, item, held, confirm = phone.step(target, drawnKey, currentKey, blocked, allowed, hit)
+if kind == "catalog_search" and searching then
+    replaceFilter(item)
+    confirm()
+elseif kind then
+    if dispatch(kind, item, held) and confirm then confirm() end
+end
+```
+
+The handset sends one replacement of up to 20 uppercase ASCII letters, digits, spaces or hyphens. An empty string clears the filter. Keep the search page open and let the player choose when to continue. Keep the original controls available for older clients and for players who prefer them.
+
 ## Scrolling a list
 
 When Select follows the highlight, include the selected row and scroll position in the page key. This keeps a delayed Select from acting on a different choice. Include the current answer on confirmation screens too.

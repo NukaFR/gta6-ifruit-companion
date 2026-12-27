@@ -22,6 +22,7 @@ fn page(challenge: u32, revision: u32) -> Page {
         tap_select: false,
         back_only: false,
         key_capture: false,
+        catalog_search: None,
         swipe_pages: false,
         swipe_rows: false,
         swipe_values: false,

@@ -404,6 +404,8 @@ pub struct StatusSnapshot {
     pub view_only: bool,
     pub menu_touch: bool,
     pub confirm_touch: bool,
+    #[cfg(unix)]
+    pub(crate) catalog_search: Option<crate::vise::CatalogBox>,
     pub gallery: bool,
     pub tap_select: bool,
     pub swipe_pages: bool,
@@ -536,6 +538,8 @@ impl Bridge {
             view_only: false,
             menu_touch: false,
             confirm_touch: false,
+            #[cfg(unix)]
+            catalog_search: None,
             gallery: false,
             tap_select: false,
             swipe_pages: false,
@@ -713,21 +717,33 @@ impl Bridge {
         // as switch_route. Two consecutive apps can have identical flags.
         let pending = self.commands.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(unix)]
-        let (menu_touch, tap_select, swipe_pages, back_only, key_capture, confirm_touch) =
-            if self.menu_ready() {
-                let menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
-                let active = menu.active() && self.page_visible(&menu, pending.route());
-                (
-                    active,
-                    active && menu.tap_select(),
-                    active && !pending.call_only && menu.swipe_pages(),
-                    active && menu.back_only(),
-                    active && menu.key_capture(),
-                    active && !pending.call_only && menu.confirms_touch(),
-                )
-            } else {
-                (false, false, false, false, false, false)
-            };
+        let (
+            menu_touch,
+            tap_select,
+            swipe_pages,
+            back_only,
+            key_capture,
+            confirm_touch,
+            catalog_search,
+        ) = if self.menu_ready() {
+            let menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
+            let active = menu.active() && self.page_visible(&menu, pending.route());
+            (
+                active,
+                active && menu.tap_select(),
+                active && !pending.call_only && menu.swipe_pages(),
+                active && menu.back_only(),
+                active && menu.key_capture(),
+                active && !pending.call_only && menu.confirms_touch(),
+                if active && !pending.call_only {
+                    menu.catalog_box()
+                } else {
+                    None
+                },
+            )
+        } else {
+            (false, false, false, false, false, false, None)
+        };
         #[cfg(windows)]
         let (menu_touch, tap_select, swipe_pages, back_only, key_capture, confirm_touch) =
             (false, false, false, false, false, false);
@@ -788,6 +804,8 @@ impl Bridge {
             stowing,
             menu_touch,
             confirm_touch: confirm_touch || gallery,
+            #[cfg(unix)]
+            catalog_search,
             gallery,
             tap_select,
             swipe_pages: swipe_pages && visible && viewer && !camera && !cell_cam && !stowing,
@@ -906,6 +924,9 @@ impl Bridge {
         #[cfg(unix)]
         let status = {
             let mut status = status;
+            if let Some(area) = snap.catalog_search {
+                status["catalog_search"] = json!(area);
+            }
             status["standby_notices"] = Value::Bool(true);
             status["notice"] = self.notices.json(Instant::now());
             if snap.call_handoff {
@@ -1942,6 +1963,38 @@ impl<'a> TouchSession<'a> {
     }
 
     #[cfg(unix)]
+    pub(crate) fn catalog_search(&self, route: Option<u32>, text: Option<String>) -> CommandResult {
+        let Some(query) = text.filter(|q| {
+            q.len() <= 20
+                && q.bytes().all(|b| {
+                    b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b' ' | b'-')
+                })
+        }) else {
+            return Err(CommandError(StatusCode::BAD_REQUEST, "invalid_search"));
+        };
+        let p = self
+            .bridge
+            .commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if route != Some(p.route())
+            || p.call_only
+            || !self.bridge.menu_ready()
+            || self.bridge.stow_active.load(Ordering::Acquire)
+            || self.bridge.picture_current(p.route()) != Some(true)
+            || !self
+                .bridge
+                .handset
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .search(self.id, query)
+        {
+            return Err(CommandError(StatusCode::CONFLICT, "field_unavailable"));
+        }
+        Ok(Json(json!({"ok":true})))
+    }
+
+    #[cfg(unix)]
     pub(crate) fn phone_text(
         &self,
         route: Option<u32>,
@@ -2048,6 +2101,11 @@ impl Drop for TouchSession<'_> {
                 .commands
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            self.bridge
+                .handset
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .disconnect_search(self.id);
             if p.photo
                 .as_ref()
                 .is_some_and(|press| press.socket == Some(self.id))
@@ -3467,6 +3525,71 @@ mod tests {
             assert!(sounds.try_recv().is_err());
             assert!(next(route(22), Some(id)).is_none());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_search_is_one_scoped_edit_and_never_a_game_button() {
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let phone = TouchSession::new(&bridge);
+        let screen = crate::phone_display::Display {
+            id: 11,
+            generation: 2,
+            width: 690,
+            height: 1206,
+            readable: true,
+        };
+        let publish = || assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+        bridge.switch_route(Route::Attached(screen));
+        publish();
+        let tick = || bridge.handset_event(Some(screen), Instant::now());
+        let probe = tick().unwrap();
+        let page = |revision: u32, right: u16| {
+            bridge.acknowledge_page(
+                serde_json::from_value(json!({
+                    "app":"shop","target":11,"challenge":probe["challenge"],"revision":revision,
+                    "open":true,"action_receipts":true,
+                    "catalog_search":{"left":40,"top":120,"right":right,"bottom":235}
+                }))
+                .unwrap(),
+            );
+        };
+        page(1, 10);
+        publish();
+        assert!(bridge.status_json().get("catalog_search").is_none());
+        page(2, 950);
+        let route = Some(bridge.status_snapshot().route_id);
+        let send = |r, v: &str| phone.catalog_search(r, Some(v.into())).is_ok();
+        assert!(!send(route, "NO PICTURE"));
+        publish();
+        assert_eq!(bridge.status_json()["catalog_search"]["top"], 120);
+        assert!(!send(None, "ABC"));
+        for invalid in ["a b", "BAD!", "A\nB", "©", "123456789012345678901"] {
+            assert!(!send(route, invalid));
+        }
+        assert!(send(route, "COMET S2"));
+        assert!(!send(route, "REPEAT"));
+        let event = tick().unwrap();
+        assert_eq!(event["kind"], "catalog_search");
+        assert_eq!(event["query"], "COMET S2");
+        assert_eq!(event["revision"], 2);
+        assert_eq!(bridge.pop_command(), None);
+        assert!(send(route, "BEFORE"));
+        page(3, 950);
+        publish();
+        assert!(!send(route, "LATE"));
+        assert!(tick().is_none_or(|v| v["kind"] == "probe"));
+        let current = Some(bridge.status_snapshot().route_id);
+        assert!(send(current, ""));
+        drop(phone);
+        assert!(tick().is_none_or(|v| v["kind"] == "probe"));
+        assert!(
+            TouchSession::new(&bridge)
+                .catalog_search(current, Some("RECONNECTED".into()))
+                .is_ok()
+        );
+        assert_eq!(bridge.pop_command(), None);
     }
 
     #[cfg(unix)]

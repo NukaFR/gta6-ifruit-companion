@@ -103,6 +103,7 @@ final class PhoneSession {
                 || prev.gallery != next.gallery
                 || prev.tapSelect != next.tapSelect || prev.swipePages != next.swipePages
                 || prev.backOnly != next.backOnly || prev.keyCapture != next.keyCapture || prev.textInput != next.textInput
+                || (prev.catalogSearch == null) != (next.catalogSearch == null)
                 || prev.textClear != next.textClear
                 || prev.landscape != next.landscape || prev.appControls != next.appControls
                 || prev.scopedInput != next.scopedInput
@@ -113,6 +114,16 @@ final class PhoneSession {
         }
         status = next;
         return changed;
+    }
+
+    boolean canSearch(long route, long now) {
+        CompanionClient.Status s = status;
+        return s != null && s.catalogSearch != null && route != 0 && s.routeId == route
+                && allowsInput(now) && live(now) && now - lastStatusAt < STATUS_TIMEOUT_MS;
+    }
+
+    static boolean validSearch(String draft) {
+        return draft != null && draft.length() <= 20 && draft.matches("[A-Za-z0-9 -]*");
     }
 
     boolean canEdit(long route, long now) {

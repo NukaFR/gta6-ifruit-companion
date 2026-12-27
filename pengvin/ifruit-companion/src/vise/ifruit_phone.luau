@@ -49,7 +49,7 @@ function API.bind(name, options)
     local target, page, challenge, revision = -1, nil, 0, 0
     local inbox, seq, age, reply = {}, 0, 0, false
     local repaint, restricted, paging, scrolling, adjusting = false, false, false, false, false
-    local capturing = false
+    local capturing, catalog = false, nil
     local scrollSeq, probeSeq = nil, nil
     local function scrolled()
         if scrollSeq == nil then return end
@@ -76,6 +76,7 @@ function API.bind(name, options)
                 app = name, target = target, challenge = challenge, revision = revision, open = open,
                 tap_select = tapSelect and not restricted, back_only = restricted,
                 key_capture = capturing,
+                catalog_search = catalog,
                 swipe_pages = paging,
                 swipe_rows = scrolling,
                 swipe_values = adjusting,
@@ -91,7 +92,7 @@ function API.bind(name, options)
         if target >= 0 then report(false) end
         target, page, challenge, seq, reply = -1, nil, 0, 0, false
         repaint, restricted, paging, scrolling, adjusting = false, false, false, false, false
-        capturing = false
+        capturing, catalog = false, nil
         table.clear(inbox)
     end
     local function receive(d)
@@ -116,6 +117,8 @@ function API.bind(name, options)
             seq = d.seq
             if (d.kind == "adjust_left" or d.kind == "adjust_right")
                 and (not adjusting or not normalized(d.x) or not normalized(d.y)) then return end
+            if d.kind == "catalog_search" and (not catalog or type(d.query) ~= "string"
+                or #d.query > 20 or string.find(d.query, "[^A-Z0-9 %-]")) then return end
             if d.kind == "scroll" and (not scrolling or type(d.rows) ~= "number"
                 or d.rows % 1 ~= 0 or d.rows == 0 or math.abs(d.rows) > 5) then return end
             if not restricted or d.kind == "back" then
@@ -140,11 +143,15 @@ function API.bind(name, options)
         local rows = not backOnly and type(options) == "table" and options.swipe_rows == true
         local values = not backOnly and type(options) == "table"
             and (options.swipe_values == "on_page" or (not pages and options.swipe_values == true))
-        if target ~= rt or token ~= page or restricted ~= backOnly or paging ~= pages
+        -- Fixed bounds in thousandths of the screen, reused until the
+        -- painted field changes. Never opt a chat or private editor into this bus.
+        local box = if actionReceipts and not backOnly and not tapSelect
+            and type(options.catalog_search) == "table" then options.catalog_search else nil
+        if target ~= rt or token ~= page or catalog ~= box or restricted ~= backOnly or paging ~= pages
             or scrolling ~= rows or adjusting ~= values or capturing ~= keyCapture then
             target, page, revision, reply = rt, token, revision + 1, true
             restricted, paging, scrolling, adjusting = backOnly, pages, rows, values
-            capturing = keyCapture
+            capturing, catalog = keyCapture, box
             table.clear(inbox)
         end
         age += 1
@@ -200,6 +207,12 @@ function API.bind(name, options)
         local action = poll(rt, drawn)
         if not action then return nil end
         local kind, item, held = action.kind, nil, 0
+        if kind == "catalog_search" then
+            if catalog and allowed.catalog_search == true then
+                return kind, action.query, 0, confirmation(action, kind)
+            end
+            return nil
+        end
         if kind == "scroll" then
             if allowed.scroll == true then return kind, action.rows, 0 end
             scrollSeq = nil

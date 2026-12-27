@@ -70,6 +70,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private CheckBox natural, haptics, sounds, hints, portrait, legacy;
     private TextView gestureHint, viewOnlyLabel;
     private EditText phoneText;
+    private AlertDialog catalogDialog;
     private long fieldRoute;
     private long fieldBusyUntil;
     private long openingSince = -1;
@@ -721,6 +722,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void endSession(boolean stow) {
+        closeCatalogSearch();
         liveNotice.clear();
         notices.stop(sleeping && session != null);
         closeControls();
@@ -833,6 +835,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     if (owner != wsClient || session != current) return;
                     wsOpen = open;
                     if (!open) {
+                        closeCatalogSearch();
                         clearDraft();
                         audio.silence();
                         liveNotice.clear();
@@ -899,6 +902,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private String readyHint(CompanionClient.Status s) {
+        if (s.catalogSearch != null && wsOpen)
+            return "Tap the search box to type on Android. Use OK in the game to finish.";
         if (s.gallery) return "Swipe left for the next photo or right for the previous one. Use Back to return.";
         if (s.swipePages) {
             // When held upright, a wide page is packed clockwise in the stream.
@@ -1003,6 +1008,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     private void applyStatus(PhoneSession current, boolean wasLive, CompanionClient.Status s) {
         if (current.updateStatus(s, now())) {
+            closeCatalogSearch();
             cancelGesture();
             fitPage(s, displayed);
             navigatingUntil = 0;
@@ -1193,6 +1199,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             if (!live && session.status != null && session.status.frameRoutes) {
                 liveNotice.clear();
                 session.videoLost(now());
+                closeCatalogSearch();
                 cancelGesture();
                 refreshControls(session);
                 applyCameraMode(false);
@@ -1925,6 +1932,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 rawY = y;
                 long held = lift == TouchController.RawLift.TAP
                         ? touch.menuHoldMs(x, y, event.getEventTime(), session.status.menuTouch) : 0;
+                if (lift == TouchController.RawLift.TAP && held == 0 && openCatalogSearch(x, y)) return;
                 sendRawTouch(x, y, false, lift == TouchController.RawLift.CANCEL, held);
                 scheduleQuickPoll();
                 break;
@@ -1935,6 +1943,86 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     /** Sends the touch down at (x, y): the phone sees a press starting there. */
+    private boolean insideSearch(CompanionClient.CatalogBox box, float x, float y) {
+        return box.contains(screen.screenX(x, y) / GridDetector.STREAM_W,
+                screen.screenY(x, y) / GridDetector.STREAM_H);
+    }
+
+    private void closeCatalogSearch() {
+        if (catalogDialog != null) catalogDialog.dismiss();
+        catalogDialog = null;
+    }
+
+    private boolean openCatalogSearch(float x, float y) {
+        PhoneSession current = session;
+        WsClient ws = wsClient;
+        CompanionClient.Status page = current.status;
+        if (page.catalogSearch == null || ws == null || !wsOpen || !ws.currentStatus(page)
+                || !current.canSearch(rawRoute, now()) || !insideSearch(page.catalogSearch, rawStartX, rawStartY)
+                || !insideSearch(page.catalogSearch, x, y)) return false;
+        // Cancel the contact before giving focus to the IME. No game key is pressed.
+        sendRawTouch(x, y, false, true);
+        EditText input = new EditText(this);
+        input.setHint("Name, make or model ID");
+        input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        input.setSaveEnabled(false);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Search catalog")
+                .setMessage("Replace the filter with up to 20 letters, numbers, spaces or hyphens.")
+                .setView(input)
+                .setPositiveButton("Search", null)
+                .setNeutralButton("Clear", null)
+                .setNegativeButton("Cancel", null)
+                .create();
+        catalogDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            input.setText("");
+            if (catalogDialog == dialog) catalogDialog = null;
+        });
+        dialog.setOnShowListener(ignored -> {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v ->
+                    applyCatalogSearch(dialog, current, ws, page, ""));
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String draft = input.getText().toString();
+                if (draft.trim().isEmpty() || !PhoneSession.validSearch(draft)) {
+                    input.setError("Use 1–20 characters (A–Z, 0–9, space or hyphen)");
+                    return;
+                }
+                applyCatalogSearch(dialog, current, ws, page, draft);
+            });
+            input.setOnEditorActionListener((v, action, event) -> {
+                if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                return true;
+            });
+        });
+        input.requestFocus();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        dialog.show();
+        return true;
+    }
+
+    private void applyCatalogSearch(AlertDialog dialog, PhoneSession current, WsClient ws,
+                                    CompanionClient.Status page, String query) {
+        if (catalogDialog != dialog) return;
+        closeCatalogSearch();
+        long at = now();
+        commands.execute(() -> {
+            if (!ws.sendSearch(page, query, () -> ws == wsClient && current.canSearch(page.routeId, now())
+                    && now() - at < 250)) {
+                main.post(() -> {
+                    if (session == current) Toast.makeText(this,
+                            "Check the current filter before trying again", Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
     private void rawTouchFeedback() {
         // The picture reacts immediately. Receipt-capable menus tick on the
         // accepted action, so a blank row or cancelled gesture stays quiet.

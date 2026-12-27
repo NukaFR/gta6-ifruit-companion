@@ -86,6 +86,29 @@ public final class CompanionClient {
         }
     }
 
+    static final class CatalogBox {
+        final int left, top, right, bottom;
+
+        private CatalogBox(int l, int t, int r, int b) {
+            left = l;
+            top = t;
+            right = r;
+            bottom = b;
+        }
+
+        static CatalogBox parse(Object l, Object t, Object r, Object b) {
+            if (!(l instanceof Integer && t instanceof Integer && r instanceof Integer && b instanceof Integer))
+                return null;
+            CatalogBox box = new CatalogBox((int)l, (int)t, (int)r, (int)b);
+            return box.left >= 0 && box.left < box.right && box.right <= 1000
+                    && box.top >= 0 && box.top < box.bottom && box.bottom <= 1000 ? box : null;
+        }
+
+        boolean contains(float x, float y) {
+            return x * 1000 >= left && x * 1000 < right && y * 1000 >= top && y * 1000 < bottom;
+        }
+    }
+
     public static final class Status {
         // Order HTTP and socket snapshots at receipt, before either can
         // wait on the UI queue. Several can arrive in the same millisecond.
@@ -111,6 +134,7 @@ public final class CompanionClient {
         public boolean viewOnly;
         public boolean menuTouch;
         boolean confirmTouch, gallery;
+        CatalogBox catalogSearch;
         public boolean tapSelect;
         public boolean swipePages;
         public boolean backOnly;
@@ -168,6 +192,8 @@ public final class CompanionClient {
         }
 
         void normalizeControls() {
+            if (textInput || textClear || promptPresent || keyCapture || tapSelect || swipePages
+                    || !gameHooked || landscape || appControls != 0) catalogSearch = null;
             // Only a protected native phone may yield video to a standby call.
             // Check conflicts before clearing any of the other control flags.
             callHandoff &= standbyNotices && headerAuth && ws && batchInput && gameHooked
@@ -193,6 +219,7 @@ public final class CompanionClient {
             // and can coexist with tap-to-select on a paged list.
             gallery &= currentPage && touch && nativeControls() && !tapSelect && !swipePages && appControls == 0;
             confirmTouch &= ws && batchInput && currentPage && (menuTouch || gallery) && touch && !managedApp;
+            if (!confirmTouch || !menuTouch) catalogSearch = null;
             swipePages &= currentPage && menuTouch && touch && !managedApp && appControls == 0;
             if (!currentPage || (!managedApp && !(menuTouch && !tapSelect))) appControls = 0;
             if (viewOnly) touch = menuTouch = managedApp = false;
@@ -291,6 +318,9 @@ public final class CompanionClient {
         s.headerAuth = o.optBoolean("header_auth", false);
         s.viewOnly = o.optBoolean("view_only", false);
         s.touch = o.optBoolean("touch", false);
+        JSONObject box = o.optJSONObject("catalog_search");
+        if (box != null) s.catalogSearch = CatalogBox.parse(box.opt("left"), box.opt("top"),
+                box.opt("right"), box.opt("bottom"));
         s.confirmTouch = Boolean.TRUE.equals(o.opt("confirm_touch"));
         s.gallery = Boolean.TRUE.equals(o.opt("gallery"));
         s.menuTouch = o.optBoolean("menu_touch", false);

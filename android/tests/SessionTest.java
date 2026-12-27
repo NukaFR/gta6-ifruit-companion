@@ -727,6 +727,33 @@ public class SessionTest {
         folderToApp();
         appButtons();
         swipePages();
+        CompanionClient.CatalogBox box = CompanionClient.CatalogBox.parse(45, 145, 955, 220);
+        if (!box.contains(.045f, .145f) || box.contains(.955f, .16f) || box.contains(.5f, .22f)
+                || box.contains(Float.NaN, .18f) || CompanionClient.CatalogBox.parse(1, 1, 1, 1) != null
+                || CompanionClient.CatalogBox.parse(0, 10, 1001, 999) != null
+                || CompanionClient.CatalogBox.parse("1", 10, 20, 30) != null)
+            throw new AssertionError("catalog search bounds");
+        for (int i = 0; i < 7; i++) {
+            CompanionClient.Status search = stamped(3);
+            search.catalogSearch = box;
+            search.gameHooked = search.ws = search.confirmTouch = true;
+            if (i == 1) search.landscape = true;
+            if (i == 2) search.confirmTouch = false;
+            if (i == 3) search.swipePages = true;
+            if (i == 4) search.gameHooked = false;
+            if (i == 5) search.tapSelect = true;
+            if (i == 6) search.viewOnly = true;
+            search.normalizeControls();
+            PhoneSession catalog = new PhoneSession("", "", "");
+            catalog.updateStatus(search, 1);
+            catalog.stageFrame(3, 2);
+            if (catalog.canSearch(3, 3)) throw new AssertionError("search on hidden page");
+            catalog.presented(3, 4);
+            if (catalog.canSearch(3, 5) != (i == 0) || catalog.canSearch(4, 5) || catalog.canSearch(3, 8000))
+                throw new AssertionError("search route " + i);
+            catalog.updateStatus(stamped(4), 6);
+            if (catalog.canSearch(3, 7)) throw new AssertionError("old search");
+        }
         if (stamped(3).confirmTouch) throw new AssertionError("legacy host");
         for (int i = 0; i < 7; i++) {
             CompanionClient.Status page = stamped(3);

@@ -261,6 +261,29 @@ local function exercise(scenario)
     tap(180,filterY(6)) title("Search")
     expect(38,788,"X  +     B  Delete     A  OK")
     tap(193,321) tap(463,397) tap(322,393)
+    sync()
+    local box = ack.catalog_search
+    assert(box and box.left < 500 and box.right > 500 and box.top < 165 and box.bottom > 165)
+    local function search(v, page)
+        seq += 1
+        listen({app=page.app, target=page.target, revision=page.revision, challenge=page.challenge,
+            seq=seq, kind="catalog_search", query=v})
+    end
+    local old, prior = ack, #confirmed
+    for _,bad in {true, 42, "BAD!", "NEW\nLINE", string.rep("X",21)} do
+        search(bad,ack) frame() expect(33,177,"COM")
+    end
+    assert(#confirmed == prior)
+    search("S2 - 1",ack) frame() expect(33,177,"S2 - 1")
+    assert(confirmed[#confirmed] == seq)
+    frame(2)
+    search("STALE",old) frame() expect(33,177,"S2 - 1")
+    sync()
+    search("IGNORED",ack) key(65) expect(33,177,"S2 - 1A")
+    sync()
+    search("",ack) frame()
+    sync()
+    search("COM",ack) frame() expect(33,177,"COM")
     key(if sharedKeys then "X" else 0xDB) expect(33,177,"COMM")
     send("back") expect(33,177,"COM")
     tap(64,801) expect(33,177,"COMM")

@@ -685,7 +685,20 @@ public final class TransportTest {
                 assert !ws.sendEdit(8, page, insert, () -> true) : "gesture page armed typing";
                 assert ws.sendEdit(8, field, insert, () -> true);
                 expectShortText(peer, insert);
+                CompanionClient.Status search = new CompanionClient.Status();
+                search.catalogSearch = CompanionClient.CatalogBox.parse(20, 30, 800, 220);
+                search.routeId = 9;
+                assert !ws.sendSearch(search, "car", () -> true);
+                ws.receiveStatus(search, 0);
+                assert !ws.sendSearch(search, "car", () -> false);
+                for (String invalid : new String[]{"ß", "a\nb", "wrong!", "123456789012345678901"})
+                    assert !ws.sendSearch(search, invalid, () -> true);
+                assert ws.sendSearch(search, "comet S-2", () -> true);
+                expectShortText(peer, "{\"t\":\"catalog_search\",\"route_id\":9,\"text\":\"COMET S-2\"}");
+                assert ws.sendSearch(search, "", () -> true);
+                expectShortText(peer, "{\"t\":\"catalog_search\",\"route_id\":9,\"text\":\"\"}");
                 ws.receiveStatus(page, 0);
+                assert !ws.sendSearch(search, "stale", () -> true);
                 assert !ws.sendEdit(8, field, insert, () -> true) : "stale draft left device";
                 CompanionClient.Status queued = new CompanionClient.Status();
                 assert ws.handoff(credentials, standby);

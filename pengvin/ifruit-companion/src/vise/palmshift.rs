@@ -33,6 +33,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         &mut s,
         "local function clean()",
         r#"local gestures = {action_receipts=true}
+local searchBox = {left=45,top=145,right=955,bottom=220}
 local filterCount = 9
 local okPhone, inputPhone, boxes = pcall(function()
     local sdk = require("ifruit_phone")
@@ -56,7 +57,7 @@ local function clean()
         &mut s,
         "local function input()",
         r#"local allowed = { up=true, down=true, left=true, right=true, accept=true, back=true,
-    tab_left=true, tab_right=true, scroll=true }
+    tab_left=true, tab_right=true, scroll=true, catalog_search=true }
 local function pageKey()
     if not inputPhone or not active or not attached or not rt or closing
         or (registration and registration.sent) then return nil end
@@ -106,6 +107,7 @@ local function remote(blocked)
             if i.is_key_down(vk) or i.just_pressed(vk) then blocked=true break end
         end
     end
+    gestures.catalog_search = if mode=="search" then searchBox else nil
     gestures.swipe_pages = mode=="grid" and #list>6
     gestures.swipe_values = if mode=="grid" then "on_page" else mode=="filters"
     gestures.swipe_rows = mode=="grid" or mode=="filters"
@@ -128,6 +130,14 @@ local function input()"#,
         &mut s,
         "    if registration and registration.sent then return end",
         r#"    if key then
+        if key=="catalog_search" then
+            if mode=="search" then
+                query=index
+                pos=1
+                rebuild()
+            end
+            return
+        end
         if key=="scroll" then
             if mode=="grid" and #list>0 then
                 local column=(pos-1)%2
