@@ -713,6 +713,7 @@ mod tests {
             let harness = match id {
                 "vise" => Some(comms::HARNESS),
                 "vise-trailer" => Some(include_str!("../../tests/trailer.luau")),
+                "fruitbridge" => Some(include_str!("../../tests/fruitbridge.luau")),
                 "vi-stance" => Some(include_str!("../../tests/stance.luau")),
                 "palmshift" => Some(include_str!("../../tests/palmshift.luau")),
                 "vicehustling" if path == trap_ring::PATH => Some(trap_ring::HARNESS),

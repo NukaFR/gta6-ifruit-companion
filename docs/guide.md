@@ -217,7 +217,7 @@ Incoming calls take priority. If the request is still open after the call, you c
 
 Android plays short local effects for navigation, messages, ringing and hanging up. Leave the companion open to hear alerts with iFruit stowed. Use media volume to adjust them or turn off **Phone sounds** in **Setup** and tap **Save and connect**. Vibration has its own switch. Silent and vibrate modes also mute the sounds.
 
-In **Apps**, ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes, listen for a click when the menu accepts a tap and a tick when a swipe changes the selection. Tapping an empty area or swiping past the end of a list stays silent. A click confirms the button press. Check the app for the result of a booking or delivery.
+In **Apps**, ViceGarage, The Contractor, TRAP, Boat Hoes, Trailer Hoes, Palmshift, VI-Stance and the FruitBridge launcher, listen for a click when the menu accepts a tap and a tick when a swipe changes the selection. Tapping an empty area or swiping past the end of a list stays silent. With the updated Android app and host, you see your touch immediately and feel a short vibration when the menu accepts it. A click confirms the button press. Check the app for the result of a booking or delivery.
 
 PengVIn recognises selected game phone sounds and standard VISE PhoneComms alerts on supported versions. A game ringtone with a matching phone state can also show **iFruit · Ringing…** on standby for up to ten seconds. Check the game for caller details. Dismissing the preview leaves the call alone.
 
@@ -270,6 +270,10 @@ In Palmshift, tap a card to inspect the car. In the [touch-enabled shop build](.
 ### Reading the controls
 
 The Contractor shows **Loading… · Back** as soon as you can leave the page. In TRAP, tap a tab once the labels appear.
+
+In **VI-Stance**, tap a preset to apply it or hold for at least 0.8 seconds and release to save it. The center badge changes which controls appear. If a vehicle command stays quiet, check that you have a vehicle selected and the app is ready.
+
+In **FruitBridge**, tap a row to review the prompt. For **Virtual Android**, wait at least 0.6 seconds and tap the same row again. Use Enter in the game to confirm **Physical Android** over USB. Back cancels a prompt or returns from the external display to the launcher. Use the provider’s controls for the external display.
 
 Stock Sunshine selects the highlighted action wherever you tap. Swipe to move the highlight first. If the screen refreshes during a press, check the current selection before trying again.
 

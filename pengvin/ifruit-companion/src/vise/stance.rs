@@ -14,12 +14,31 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         return None;
     }
     let mut s = source.to_owned();
+    // A key can change the highlight but still fail to queue a vehicle
+    // command. Track acceptance inside the existing dispatcher, without
+    // retaining a receipt across ticks or changing its return value.
+    edit(
+        &mut s,
+        "local function send(command: string): boolean",
+        "local function trySend(command: string): boolean",
+    )?;
+    edit(
+        &mut s,
+        "    self.send = send",
+        r#"    local accepted = 0
+    local function send(command: string): boolean
+        if not trySend(command) then return false end
+        accepted += 1
+        return true
+    end
+    self.send = send"#,
+    )?;
     edit(
         &mut s,
         "    local function phone_detach()",
         r#"    local linked, remote, rects = pcall(function()
         local sdk = require("ifruit_phone")
-        return sdk.bind("vi_stance"), sdk.layout()
+        return sdk.bind("vi_stance", {action_receipts=true}), sdk.layout()
     end)
     if not linked or not remote or not remote.step or not rects then remote = nil end
     local drawn, collecting, verified
@@ -52,7 +71,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
             return nil
         end
         if shown == phone.rt then verified = true end
-        local kind, where, ms = remote.step(phone.rt,drawn,token(),false,allowed,rects.hit)
+        local kind, where, ms, confirm = remote.step(phone.rt,drawn,token(),false,allowed,rects.hit)
         if not kind then return nil end
         if where then
             local r, c = where[1], where[2]
@@ -64,7 +83,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         local k = keys[kind]
         if k == ACCEPT or k == BACK then press[k] = true
         elseif k then fire[k] = true end
-        return ms
+        return ms, confirm
     end
     local function phone_detach()
         verified = false
@@ -82,7 +101,37 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         &mut s,
         "        local sel = sel_of(app.page)",
         r#"        local sel = sel_of(app.page)
-        local remoteMs = gesture(physical,rows,sel,press,fire)"#,
+        local remoteMs, confirm = gesture(physical,rows,sel,press,fire)
+        local before, part, asking = accepted, app.part, clock < app.confirm_erase"#,
+    )?;
+    edit(
+        &mut s,
+        "                app.part = (app.part - 1 + dir) % #PARTS + 1",
+        r#"                app.part = (app.part - 1 + dir) % #PARTS + 1
+                if confirm and app.part ~= part then confirm() end"#,
+    )?;
+    edit(
+        &mut s,
+        r#"        elseif press[BACK] then
+            if app.page == "home" then
+                close_app()"#,
+        r#"        elseif press[BACK] then
+            if app.page == "home" then
+                if confirm then confirm() end
+                close_app()"#,
+    )?;
+    let end = "    end\n\n    -- ---------------------------------------------------------- the car you sit in (0.2.0)";
+    edit(
+        &mut s,
+        end,
+        &format!(
+            r#"        if confirm and (accepted ~= before or app.part ~= part
+            or (not asking and clock < app.confirm_erase)
+            or (not press[ACCEPT] and not press[BACK] and token() ~= drawn)) then
+            confirm()
+        end
+{end}"#
+        ),
     )?;
     // The game handles physical holds as usual. The authenticated release
     // already includes the duration of a stationary touch on this same page.

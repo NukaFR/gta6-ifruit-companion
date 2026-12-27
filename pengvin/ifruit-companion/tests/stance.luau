@@ -1,7 +1,8 @@
 -- Installed-source test. Stub the external host and vehicle. Never modify the
 -- car or the installed script. The module and controller run their real logic.
 local listen, owner
-local commands = {}
+local commands, receipts = {}, {}
+local busy = false
 local held, panel, shown, fail = nil, false, 35, false
 local function yes() return true end
 local function noop() end
@@ -24,7 +25,11 @@ local vise = {
     input = {pad_connected=yes, is_key_down=function(k) return k == held end},
     events = {
         on = function(name, f) assert(name == "ifruit:handset_v1") listen = f end,
-        emit = function(name, value) assert(name == "ifruit:page_v1") owner = value end,
+        emit = function(name, value)
+            assert(name == "ifruit:page_v1")
+            if value.action_seq then table.insert(receipts,value.action_seq)
+            else owner = value end
+        end,
     },
 }
 local draw = setmetatable({
@@ -50,7 +55,11 @@ buffer.writeu32(data, 12, 7)
 buffer.writestring(data, 52, "session")
 local phone = app.new({
     session="session", read=function() return data end,
-    queue=function(key) table.insert(commands,key) return true end,
+    queue=function(key)
+        if busy then return false end
+        table.insert(commands,key)
+        return true
+    end,
     panel_visible=function() return panel end,
 })
 phone.open_app()
@@ -62,51 +71,70 @@ local function probe()
     tick()
     assert(owner and owner.open)
 end
-local function send(x,y,duration)
+local function send(x,y,duration,kind)
     seq += 1
     listen({app=owner.app,revision=owner.revision,challenge=77,target=99,
-            seq=seq,kind="tap",x=x/618,y=y/1080,held_ms=duration})
+            seq=seq,kind=kind or "tap",x=x/618,y=y/1080,held_ms=duration})
     tick()
 end
 for i=1,24 do tick() end
 probe()
 send(309,490)
 assert(#commands==1 and commands[1]=="air_apply_2")
+assert(owner.action_receipts and #receipts==1 and receipts[1]==seq, "preset confirmation")
+probe()
+busy=true
+send(309,640)
+assert(#commands==1 and #receipts==1, "rejected queue still clicked")
+busy=false
 probe()
 send(500,490,950)
 assert(#commands==2 and commands[2]=="air_save_3")
+assert(#receipts==2 and receipts[2]==seq)
 probe()
 send(309,640)
 assert(#commands==3 and commands[3]=="front_height_up")
 probe()
 send(45,640)
-assert(#commands==3) -- label, outside the key
+assert(#commands==3 and #receipts==3) -- label, outside the key
+send(309,640,1000)
+assert(#commands==3 and #receipts==3, "holds are only for presets")
 send(309,800)
-assert(phone.app.part==2)
+assert(phone.app.part==2 and #receipts==4 and receipts[4]==seq)
 probe()
 send(309,640)
 assert(commands[4]=="front_camber_up")
+assert(#receipts==5 and receipts[5]==seq)
+probe()
+send(309,640)
+assert(commands[5]=="front_camber_up" and #receipts==6 and receipts[6]==seq, "repeated hit without redraw")
+probe()
+send(309,640,nil,"up")
+assert(#receipts==7 and receipts[7]==seq)
+probe()
+send(309,640,nil,"left")
+assert(#receipts==7, "already at first preset")
 probe()
 buffer.writeu32(data,44,11) -- same plate and different vehicle
 send(309,490,1050)
-assert(#commands==4)
+assert(#commands==5 and #receipts==7)
 probe()
 held=0x28
 send(309,490,1050)
-assert(#commands==4 and not owner.open)
+assert(#commands==5 and #receipts==7 and not owner.open)
 held=nil
 tick()
 probe()
 shown=78
 send(309,490,1050)
-assert(#commands==4 and not owner.open)
+assert(#commands==5 and #receipts==7 and not owner.open)
 shown=35
 probe()
 shown=99
 tick()
 shown=35 -- the display reverted after a confirmed attachment
 send(309,490,1050)
-assert(#commands==4 and not owner.open)
+assert(#commands==5 and #receipts==7 and not owner.open)
 shown=99
 probe()
 fail=true
@@ -117,5 +145,21 @@ tick() -- first good paint restores the layout before the next probe
 probe()
 panel=true
 send(309,490,1050)
-assert(#commands==4 and not owner.open and not phone.app.open)
+assert(#commands==5 and #receipts==7 and not owner.open and not phone.app.open)
+panel=false
+buffer.writeu32(data,12,1) -- online, no vehicle selected
+phone.open_app()
+for i=1,24 do tick() end
+probe()
+send(309,640)
+assert(#commands==5 and #receipts==7, "no vehicle")
+probe()
+send(309,800)
+assert(#receipts==8 and receipts[8]==seq, "local badge still usable")
+probe()
+send(309,800,nil,"right")
+assert(#receipts==9 and receipts[9]==seq, "direction on badge")
+probe()
+send(309,800,nil,"back")
+assert(#receipts==10 and receipts[10]==seq and not owner.open and not phone.app.open)
 print("VI-Stance tap, hold, controls, vehicle change, key, display, draw failure and panel passed")

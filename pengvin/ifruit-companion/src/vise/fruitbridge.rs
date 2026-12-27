@@ -20,7 +20,7 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         "local function close(reason)",
         r#"local bound, remote, rows = pcall(function()
     local sdk = require("ifruit_phone")
-    return sdk.bind("fruitbridge"), sdk.layout()
+    return sdk.bind("fruitbridge", {poll_receipts=true}), sdk.layout()
 end)
 if not bound then remote, rows = nil, nil end
 local prompt, painted, paintedMics, firstMic, lastTick
@@ -58,14 +58,20 @@ local function remoteInput(s, pressed, hotkey)
     for _, held in s.held do
         if held then revoke() return end
     end
-    local action = remote.poll(s.target, painted)
+    local action, confirm = remote.poll(s.target, painted)
     if not action then return end
     if prompt and prompt.challenge ~= action.challenge then revoke() return end
     if handset() ~= s.entity then revoke() return end
     local seen = current(s.entity)
     if seen ~= s.target and seen ~= s.previous then revoke() return end
+    -- Confirm once at the point the launcher accepts a change. The
+    -- provider and microphone plugin remain responsible for their own work.
+    local function accepted()
+        if confirm then confirm() end
+    end
     local kind, row = action.kind, nil
     if kind == "back" then
+        accepted()
         if not prompt then
             if s.showing then menu(s)
             elseif s.picking then pressed.leave = true
@@ -76,6 +82,9 @@ local function remoteInput(s, pressed, hotkey)
     end
     if s.showing then return end
     if kind == "up" or kind == "down" then
+        local at = s.picking or selected
+        local last = if s.picking then #mics else #options
+        if prompt or (kind == "up" and at > 1) or (kind == "down" and at < last) then accepted() end
         prompt = nil
         pressed[kind] = true
         return
@@ -90,6 +99,7 @@ local function remoteInput(s, pressed, hotkey)
         if not options[choice] then return end
         selected = choice
         if options[choice].microphones then
+            accepted()
             revoke()
             pressed.accept = true
             return
@@ -99,12 +109,14 @@ local function remoteInput(s, pressed, hotkey)
         -- A repeated Select, a held contact or a queued double-tap cannot
         -- confirm. The second tap must hit the row on the newly drawn page.
         if row and not prompt.localOnly and now - prompt.at >= 0.6 then
+            accepted()
             revoke()
             pressed.accept = true
         end
         return
     end
     prompt = { row = choice, at = now, challenge = action.challenge, localOnly = localOnly(s) }
+    accepted()
 end
 
 local function drawMenu(s, w)

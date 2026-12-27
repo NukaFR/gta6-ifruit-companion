@@ -94,11 +94,11 @@ The same version checks apply to these additional menus.
 
 | Mod | Phone controls |
 | --- | --- |
-| Palmshift 2.0.0-beta.1 | Tap vehicle cards, category arrows, filters, the search keyboard and menu buttons. Swipe between pages. |
-| VI-Stance 0.8.7 | Tap controls and swipe to adjust. Tap a preset to apply it or hold for at least 0.8 seconds to save. |
+| Palmshift 2.0.0-pengvin.1 and 2.0.0-beta.1 | Tap vehicle cards, category arrows, filters, the search keyboard and menu buttons. Swipe between pages. |
+| VI-Stance 0.8.7 | Tap controls and swipe to adjust. Tap a preset to apply it or hold for at least 0.8 seconds to save. A command clicks when the mod accepts it into its queue. |
 | Trailer Hoes 0.5.1 | Tap rows, scroll lists and use Back. |
 | VICEHUSTLING 1.7.1-pengvin.1 | Tap TRAP tabs and rows or swipe between sections. Let each page finish drawing before selecting. Reply to timed TRAP requests directly from standby. |
-| FruitBridge 0.2.2 | Navigate the launcher. External providers handle their own input. |
+| FruitBridge 0.2.2 | Tap a launcher row to preview it. Wait at least 0.6 seconds and tap again to start Virtual Android. USB requires Enter in game. Back cancels the prompt or returns from an external display. External providers handle their own input. |
 | Real Garages VI 0.20.0-pengvin.1 and 0.17.2-pengvin.1 | In stock Sunshine, swipe to change the highlight and tap to select it. The [separate touch build](sdk/README.md#sunshine) lets you tap visible rows and buttons directly. |
 | ViceNet 2.2.3 and experimental 2.2.40 (PengVIn) | The [optional touch build](sdk/README.md#vicenet) lets you tap an existing conversation, scroll and go back. Test 2.2.40 text alerts only in a disposable profile due to startup and exit crashes. Editing and sending stay with ViceNet’s physical controls. |
 
