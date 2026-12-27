@@ -158,24 +158,28 @@ class ViceNetBuilder(unittest.TestCase):
             self.assertFalse((self.out / path).exists())
 
     def test_current_uses_shared_files_and_version_specific_patch(self):
-        self.assertEqual(builder.select_version(self.repo, "auto"), "2.2.3")
         builder.CURRENT_COMMIT = builder.COMMIT
         builder.CURRENT_PINNED = builder.PINNED
-        self.assertEqual(builder.select_version(self.repo, "2.2.3"), "2.2.3")
         with self.diff.open("a") as f:
             for path in ("port/vicenet.cpp", "ViceNet/companion/phoneapp.go"):
                 f.write(f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-legacy only\n+wrong\n")
         self.diff.with_name("vicenet-2.2.40.patch").write_text(
             "--- a/ViceNet/companion/ifruit_touch_test.go\n"
             "+++ b/ViceNet/companion/ifruit_touch_test.go\n@@ -1 +1 @@\n-stock\n+mission\n")
-        self.assertEqual(builder.build(self.repo, self.out), "2.2.40")
+        builder.build(self.repo, self.out, "2.2.40")
         self.assertEqual((self.out / "ViceNet/companion/ifruit_touch_test.go").read_text(), "mission\n")
+
+    def test_current_requires_explicit_selection_even_if_both_commits_exist(self):
+        builder.CURRENT_COMMIT = builder.COMMIT
+        builder.CURRENT_PINNED = builder.PINNED
+        builder.build(self.repo, self.out)
+        self.assertEqual((self.out / "ViceNet/companion/ifruit_touch_test.go").read_text(), "stock\n")
 
     def test_bad_current_pin_does_not_fall_back_to_legacy(self):
         builder.CURRENT_COMMIT = builder.COMMIT
         builder.CURRENT_PINNED = {**builder.PINNED, "vise-bridge": "0" * 40}
         with self.assertRaisesRegex(ValueError, "Unexpected catalog object"):
-            builder.build(self.repo, self.out)
+            builder.build(self.repo, self.out, "2.2.40")
         with self.assertRaisesRegex(ValueError, "Unsupported ViceNet"):
             builder.build(self.repo, self.out, "2.2.400")
         self.assertFalse(self.out.exists() or self.calls)

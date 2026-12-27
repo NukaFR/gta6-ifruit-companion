@@ -41,6 +41,38 @@ index aca8c56..60c4318 100644
 +	// The native tile detector checks the final field before the first row.
 +	return head + "\x1F" + tileRevisionLocked(head, body) + "\x1F" + b01(phoneFromTile) + "\x1D" + body
  }
+diff --git a/port/backgun.h b/port/backgun.h
+index 286f81b..2068ea4 100644
+--- a/port/backgun.h
++++ b/port/backgun.h
+@@ -343,8 +343,16 @@ uint32_t seenOn(const Entity& p) {
+ }
+ uint32_t seenOnPlayer(const Entity& me) {
++#if defined(PENGVIN_NATIVE)
++    // This optional player snapshot probes the title even with back guns
++    // disabled. A fault here stops ViceNet's entire phone poll on Linux.
++    // Omit just the player's bwpn hint, as on an unsupported build.
++    (void)me;
++    return 0;
++#else
+     if (getGameVersion() != kVhsBuild) return 0;
+     uint64_t o = 0;
+     onBack(me, true, o, false);
+     return g_seen;
++#endif
+ }
+ }  // namespace backgun
+diff --git a/port/ifruit_touch_host_test.cpp b/port/ifruit_touch_host_test.cpp
+index 6f8737b..6bd1312 100644
+--- a/port/ifruit_touch_host_test.cpp
++++ b/port/ifruit_touch_host_test.cpp
+@@ -30,4 +30,6 @@ int main() {
+     g_pipe=reinterpret_cast<HANDLE>(1);
+     assert(!busFind());
++    assert(backgun::seenOnPlayer(Entity{}) == 0);
++    assert(backgun::g_s[0] == -1);  // no Windows weapon slot lookup
+     busPoll(10000);
+     assert(probes == 0 && locks == 0);
 diff --git a/port/vicenet.cpp b/port/vicenet.cpp
 index 36f6af6..231ec37 100644
 --- a/port/vicenet.cpp

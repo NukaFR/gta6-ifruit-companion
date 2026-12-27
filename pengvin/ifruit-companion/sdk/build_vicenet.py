@@ -50,20 +50,9 @@ def runtime_files(source):
     return {p.relative_to(source): hashlib.sha256(regular(p).read_bytes()).digest() for p in files}
 
 
-def select_version(catalog, version):
-    if version == "auto":
-        # Only an absent commit selects the older version. Never retry a failed
-        # integrity check, patch or build against a different release.
-        result = subprocess.run(["git", "cat-file", "--batch-check"], cwd=catalog, env=git_env(),
-                                input=f"{CURRENT_COMMIT}\n".encode(), capture_output=True, check=True)
-        return "2.2.3" if result.stdout == f"{CURRENT_COMMIT} missing\n".encode() else "2.2.40"
+def prepare_source(catalog, root, version):
     if version not in ("2.2.3", "2.2.40"):
         raise ValueError(f"Unsupported ViceNet version {version}")
-    return version
-
-
-def prepare_source(catalog, root, version):
-    version = select_version(catalog, version)
     source = root / MOD
     current = version == "2.2.40"
     commit, pinned = (CURRENT_COMMIT, CURRENT_PINNED) if current else (COMMIT, PINNED)
@@ -95,10 +84,10 @@ def prepare_source(catalog, root, version):
         if original.get(path) != runtime.get(path):
             raise ValueError(f"Unexpected change to ViceNet runtime file {path}")
 
-    return version, runtime
+    return runtime
 
 
-def build(catalog, output, version="auto"):
+def build(catalog, output, version="2.2.3"):
     catalog = Path(catalog).expanduser().resolve(strict=True)
     output = destination(output, catalog)
     if output.exists() or not output.parent.is_dir():
@@ -107,7 +96,7 @@ def build(catalog, output, version="auto"):
         root = Path(tmp)
         source = root / MOD
         target = root / "target"
-        version, runtime = prepare_source(catalog, root, version)
+        runtime = prepare_source(catalog, root, version)
         env = git_env()
         env["GIT_CEILING_DIRECTORIES"] = str(root.parent)
         for key in ("VICENET_SOCK", "VICENET_MOCK", "RUSTUP_TOOLCHAIN", "CARGO_BUILD_TARGET",
@@ -166,7 +155,6 @@ def build(catalog, output, version="auto"):
             if output.exists() or output.is_symlink():
                 raise FileExistsError(output)
             package.rename(output)
-    return version
 
 
 def main():
@@ -175,14 +163,17 @@ def main():
                                      "a C++17 compiler and Go 1.24 or later. Builds offline.")
     parser.add_argument("catalog", type=Path, help="local community catalog repository")
     parser.add_argument("output", type=Path, help="new mod folder, e.g. /tmp/test-profile/vicenet")
-    parser.add_argument("--version", choices=("auto", "2.2.40", "2.2.3"), default="auto",
-                        help="prefer 2.2.40 when its pinned commit is present, otherwise 2.2.3")
+    parser.add_argument("--version", choices=("2.2.40", "2.2.3"), default="2.2.3",
+                        help="default 2.2.3. The experimental 2.2.40 build is for isolated testing only.")
     args = parser.parse_args()
     try:
-        version = build(args.catalog, args.output, args.version)
+        if args.version == "2.2.40":
+            print("Experimental build for isolated testing only. Startup and shutdown crashes "
+                  "were observed with VISE 1.1.0. The player back weapon hint is omitted.")
+        build(args.catalog, args.output, args.version)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Build failed. {error}\n")
-    print(f"Built ViceNet {version} with iFruit phone controls in {args.output}")
+    print(f"Built ViceNet {args.version} with iFruit phone controls in {args.output}")
 
 
 if __name__ == "__main__":
