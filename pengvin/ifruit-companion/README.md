@@ -76,7 +76,7 @@ For lists drawn by the game, the companion checks for an actual change of the hi
 
 The Apps folder, ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes confirm navigation sounds as they handle a press on Android. Blank areas, locked tiles, blocked Contractor rows and swipes that leave the selection unchanged stay silent. In ViceGarage, a click on a setting means the menu sent the request to the provider. The resulting value still comes from the mod.
 
-Keyboard and controller actions in the Apps folder, ViceGarage, The Contractor, Boat Hoes and Trailer Hoes can also play Move, Select and Back on Android. The app must be visible on the in-game phone. Using the same trailer menu in the world stays silent on Android. A click confirms the menu action and does not guarantee a booking or delivery.
+Keyboard and controller actions in the Apps folder, ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes can also play Move, Select and Back on Android. The app must be visible on the in-game phone. Using the trailer menu in the world or opening ViceHustling’s kitchen or Plug menu stays silent on Android. A click confirms the menu action and does not guarantee a booking or delivery.
 
 In ViceGarage, The Contractor, TRAP, Boat Hoes and Trailer Hoes, a vertical swipe moves up to five rows on release and stops at the ends of the list. Slide back to your starting point to cancel. Wait for the new highlight before using Select. [Menus with row swipes](VISE.md#scrolling-a-list) require the current `route_id` for input.
 

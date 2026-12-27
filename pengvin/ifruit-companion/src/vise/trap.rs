@@ -95,7 +95,25 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
 		end
 		return false
 	end
+	local function token(row)
+		local first = t.list and math.max(1, row - t.list.fit + 1) or 0
+		return first .. ":" .. row .. ":" .. t.model
+	end
+	local function paintedRow(row)
+		return q_at > #queue and q_wait < 2 and p_sel == row
+	end
+	function t.physical(cue, previous)
+		if not phone.navigation or not phone.poll or not t.shown or not attached() then return end
+		-- Check the row visible before keys() changed the page. Retain
+		-- sound-only ownership through the intervening repaint batches.
+		local ready = paintedRow(previous) and t.paint == token(previous)
+		if ready then t.shown = t.paint end
+		phone.poll(rt, t.shown, false, false, true)
+		t.localTick = tick
+		if ready and cue and (cue ~= "select" or enabled(sel)) then phone.navigation(cue) end
+	end
 	function t.remote()
+		if t.localTick == tick then return end
 		if listk or t.idle ~= tick or not attached() then
 			phone.close()
 			return
@@ -103,10 +121,8 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
 		-- New events were read before keys(), but their rows are normally
 		-- rebuilt later. Compare against the new rows before admitting input.
 		if dirty then rebuild() gen += 1 end
-		local list = t.list
-		local first = list and math.max(1, sel - list.fit + 1) or 0
-		local current = first .. ":" .. sel .. ":" .. t.model
-		local ready = q_at > #queue and q_wait < 2 and p_sel == sel
+		local current = token(sel)
+		local ready = paintedRow(sel)
 		if ready then t.shown = t.paint end
 		-- Select follows the highlight even within the same viewport.
 		-- Wait for the last batch before accepting a new selection.
@@ -202,17 +218,39 @@ end"#,
         "height = 40 + 36 + rows * 26 + 30 + 6\n\tend",
         "height = 40 + 36 + rows * 26 + 30 + 6\n\tend\n\tif inbox.ifruit and open and kind == 1 then inbox.ifruit.rebuilt() end",
     )?;
-    // Only a completed, idle physical key pass can admit one remote action.
-    // Includes Select events consumed by the original drug_select watch.
+    // This is the original toggle branch, after the amount picker has
+    // handled Back. The phone surface is released later in the same tick.
+    edit(
+        &mut s,
+        "if toggle and open then\n\t\topen, dirty = false, true",
+        r#"if toggle and open then
+		if kind == 1 and inbox.ifruit then inbox.ifruit.physical("back", sel) end
+		open, dirty = false, true"#,
+    )?;
+    edit(
+        &mut s,
+        "if up or dn then\n\t\theld += 1",
+        "local previousPage, previousRow = page, sel\n\tif up or dn then\n\t\theld += 1",
+    )?;
+    // Observe the result of the menu's own Select deduplication and repeat
+    // timer. Keep input suspended until every physical control is released.
     edit(
         &mut s,
         "elseif k_use or p_a then\n\t\tuse(sel)\n\tend",
         r#"elseif k_use or p_a then
+		if kind == 1 and inbox.ifruit then inbox.ifruit.physical("select", previousRow) end
 		use(sel)
+		return
 	end
-	if inbox.ifruit and kind == 1 and not (up or dn or k_use or p_a or hold) then
-		for i = 2, 10 do if was[i] then return end end
-		inbox.ifruit.idle = tick
+	if inbox.ifruit and kind == 1 then
+		local moved = page ~= previousPage or sel ~= previousRow
+		local busy = up or dn or hold
+		for i = 2, 10 do if was[i] then busy = true break end end
+		if moved or busy then
+			inbox.ifruit.physical(if moved then "move" else nil, previousRow)
+		else
+			inbox.ifruit.idle = tick
+		end
 	end"#,
     )?;
     edit(

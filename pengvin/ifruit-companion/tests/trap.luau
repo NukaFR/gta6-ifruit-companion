@@ -5,11 +5,17 @@ local function exercise(scenario)
     local target, hand, clock = 35, "phone", 0
     local batches = 0
     local held, ack, unload, pendingSelect, pressed
-    local moves, confirmed = {}, {}
+    local moves, confirmed, cues = {}, {}, {}
     local underlay = scenario == "underlay"
     local function emit(name, value)
         if name == "ifruit:page_v1" then
-            if value.scroll_seq then table.insert(moves, value)
+            if value.navigation then
+                assert(ack and ack.open and ack.local_only and not ack.back_only)
+                assert(value.app == ack.app and value.challenge == ack.challenge and value.target == ack.target)
+                assert(value.revision == ack.revision and not value.action_seq and not value.scroll_seq)
+                assert(target == 321 and hand == "phone")
+                table.insert(cues, value.navigation)
+            elseif value.scroll_seq then table.insert(moves, value)
             elseif value.action_seq then table.insert(confirmed, value)
             else ack = value end
         end
@@ -71,6 +77,13 @@ local function exercise(scenario)
         }
     end
     local function require(name)
+        if name == "ifruit_phone" and scenario == "legacy" then
+            return {bind=function(...)
+                local client = sdk().bind(...)
+                client.navigation = nil
+                return client
+            end}
+        end
         if name == "ifruit_phone" and scenario ~= "missing" then return sdk() end
         if name == "drug_select" then return selector end
         if name == "drug_burner" then return {menu=confirm} end
@@ -169,6 +182,79 @@ local function exercise(scenario)
     end
     sync()
     assert(ack.swipe_pages and currentPage() == 1)
+    if scenario == "legacy" then
+        queue("back") key(0x4B)
+        assert(selected() == 2 and not ack.open and #cues == 0)
+        sync()
+        send("back")
+        assert(target == 35 and #confirmed == 1)
+        return
+    end
+    if scenario == "guards" then
+        key(0x4C) sync()
+        key(0x4C) sync()
+        assert(currentPage() == 3 and selected() == 1 and #cues == 2)
+        -- A grey row still goes to the original physical handler. The
+        -- companion must neither claim success nor run the queued action.
+        queue("tab_right") key(0x55)
+        expect("k|mark")
+        sync()
+        assert(currentPage() == 3 and #cues == 2)
+        target = 35
+        key(0x4B)
+        assert(selected() == 2 and not ack.open and #cues == 2)
+        target = 321
+        sync()
+        emit("drug_lists", "o")
+        key(0x4C)
+        assert(not ack.open and currentPage() == 3 and #cues == 2)
+        assert(#confirmed == 0 and #moves == 0 and #actions == 0)
+        return
+    end
+    if scenario == "keys" then
+        local function expectCues(list)
+            assert(table.concat(cues, ",") == list, list .. ": " .. table.concat(cues, ","))
+            assert(#confirmed == 0 and #moves == 0)
+        end
+        queue("accept")
+        key(0x4C)
+        assert(currentPage() == 2 and #actions == 0 and ack.local_only)
+        expectCues("move")
+        sync()
+        assert(not ack.local_only)
+        for _ = 1, 16 do key(0x4B) end
+        assert(selected() == 3 and ack.local_only)
+        expectCues("move,move,move")
+        sync()
+        key(0xCB)
+        assert(selected() == 2)
+        sync()
+        key(0xCD)
+        assert(currentPage() == 1 and selected() == 1)
+        expectCues("move,move,move,move,move")
+        sync()
+        -- Both the separate phone Select and the keyboard saw one press.
+        pendingSelect = true
+        queue("tab_right") key(0x55)
+        expect("o|deal")
+        sync()
+        pendingSelect = true
+        frame()
+        expect("o|deal")
+        sync()
+        assert(currentPage() == 1)
+        key(0xC8)
+        expectCues("move,move,move,move,move,select,select")
+        sync()
+        key(0xC4)
+        assert(not ack.open and target == 35 and not held)
+        expectCues("move,move,move,move,move,select,select,back")
+        open("app") sync()
+        emit("vicehustling:action", {id="open_menu"})
+        frame()
+        assert(not ack.open and target == 35 and #cues == 9 and cues[9] == "back")
+        return
+    end
     -- A new highlight within one viewport still changes what Select does.
     local initial = ack
     send("down")
@@ -206,6 +292,7 @@ local function exercise(scenario)
     swipe(5,12)
     swipe(1,12)
     swipe(-5,7)
+    assert(#cues == 0, "remote movement counted as physical input")
     queue("scroll",nil,nil,ack,5) key(0x4B)
     assert(selected() == 8 and #moves == 4, "physical down must win")
     sync()
@@ -273,7 +360,8 @@ local function exercise(scenario)
     sync() queue("tap",50,180) key(0x4B)
     sync() queue("tap",50,157) pendingSelect = true frame() expect("o|post")
     sync() queue("tap",50,157) key(0xC8)
-    sync() queue("tap",50,157) hand = nil frame()
+    assert(table.concat(cues, ",") == "move,move,select,move,select")
+    sync() queue("tap",50,157) hand = nil key(0x4B)
     assert(not ack.open and #actions == 0)
     hand = "phone"
     if not underlay then
@@ -301,6 +389,7 @@ local function exercise(scenario)
     key(0xC4) open("app") sync()
     queue("tap",50,270) unload("reload")
     assert(target == 35 and not ack.open and not held and #actions == 0)
+    assert(#cues == 5, "world menus or a detached phone produced a click")
 end
-for _, scenario in {"missing", "attached", "underlay", "slow"} do exercise(scenario) end
-print("TRAP tabs, orders, scroll, disabled items, confirmation, input priority, fallback and handoff passed")
+for _, scenario in {"missing", "keys", "guards", "legacy", "attached", "underlay", "slow"} do exercise(scenario) end
+print("TRAP tabs, orders, scroll, disabled items, confirmation, local navigation, input priority, fallback and handoff passed")
