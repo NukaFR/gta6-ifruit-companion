@@ -80,6 +80,9 @@ impl Report {
 struct Request {
     socket: u64,
     revision: u32,
+    // Offset from the original call report, sampled on the host when the
+    // authenticated tap arrives. No Android clock or client-supplied age.
+    received_ms: Option<u32>,
     action: &'static str,
     at: Instant,
 }
@@ -327,6 +330,8 @@ impl Actions {
             c.pending = Some(Request {
                 socket,
                 revision,
+                received_ms: (c.report.offer.is_none() && c.report.revision == revision)
+                    .then(|| now.saturating_duration_since(c.updated).as_millis() as u32),
                 action,
                 at: now,
             });
@@ -346,8 +351,16 @@ impl Actions {
     pub(crate) fn take(&self, enabled: bool, now: Instant) -> Option<String> {
         self.with_live(now, |c| {
             let p = c.pending.take()?;
-            if !enabled || !c.accepts(p.revision, now) || now.saturating_duration_since(p.at) > TAP
-            {
+            // A new heartbeat of the same phase must not turn the wait
+            // for the script thread into network delay. Previous-revision
+            // taps and text offers keep their original grace period.
+            let current = if p.received_ms.is_some() {
+                c.report.revision == p.revision
+                    || p.revision.checked_add(1) == Some(c.report.revision)
+            } else {
+                c.accepts(p.revision, now)
+            };
+            if !enabled || !current || now.saturating_duration_since(p.at) > TAP {
                 return None;
             }
             c.sent = Some(now);
@@ -357,6 +370,9 @@ impl Actions {
                 "ifruit:offer_input_v1"
             } else {
                 data["phase"] = json!(c.report.phase);
+                if let Some(offset) = p.received_ms {
+                    data["received_ms"] = json!(offset);
+                }
                 "ifruit:call_input_v1"
             };
             Some(json!({"name":topic,"payload":data}).to_string())
@@ -437,7 +453,7 @@ mod tests {
         let event: Value = serde_json::from_str(&calls.take(true, at(410)).unwrap()).unwrap();
         assert_eq!(
             event,
-            json!({"name":"ifruit:call_input_v1","payload":{"owner":42,"revision":1,"phase":"ringing","action":"answer"}})
+            json!({"name":"ifruit:call_input_v1","payload":{"owner":42,"revision":1,"phase":"ringing","action":"answer","received_ms":390}})
         );
         assert!(!calls.queue(4, id, 2, "decline", at(430)));
         report(&calls, 42, 3, "ringing", at(800));
@@ -449,6 +465,35 @@ mod tests {
         assert!(calls.queue(3, id, 4, "decline", at(1301)));
         assert!(calls.take(true, at(1552)).is_none());
         assert!(!calls.queue(3, id, 4, "decline", at(1701)));
+    }
+
+    #[test]
+    fn call_tap_age_starts_at_admission_and_cannot_cross_two_renewals() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for (updates, dispatch, valid) in [
+            (&[][..], 545, true),
+            (&[480][..], 591, true),
+            (&[522][..], 591, true),
+            (&[400, 560][..], 591, false),
+            (&[480][..], 601, false),
+        ] {
+            let calls = Actions::default();
+            report(&calls, 42, 8, "connected", start);
+            let id = calls.version(start).unwrap().0;
+            assert!(calls.queue(1, id, 8, "hangup", at(350)));
+            for (index, &ms) in updates.iter().enumerate() {
+                report(&calls, 42, 9 + index as u32, "connected", at(ms));
+            }
+            let event = calls.take(true, at(dispatch));
+            assert_eq!(event.is_some(), valid, "{updates:?} at {dispatch}");
+            if let Some(body) = event {
+                let event: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(event["payload"]["revision"], 8);
+                assert_eq!(event["payload"]["received_ms"], 350);
+            }
+            assert!(calls.take(true, at(dispatch)).is_none());
+        }
     }
 
     #[test]

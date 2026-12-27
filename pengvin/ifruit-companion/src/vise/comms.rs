@@ -101,11 +101,13 @@ local function report_call(call, phase)
     local t = remote_time()
     if phase ~= "closed" and (live_call ~= call or not t) then return end
     local same = owner == remote.owner and phase == remote.phase
-    -- A bus event can land just after poll_keys. Measure consecutive
-    -- polls of this phase only, so one hitch cannot extend a tap.
+    -- Slow frames often alternate with very short catch-up polls. Require
+    -- two slow intervals in the last four so one hitch cannot extend a tap.
+    if not same then remote.s1, remote.s2, remote.s3 = 0, 0, 0 end
     local step = if same then t - remote.poll else 0
-    remote.wait = math.clamp(math.min(step, remote.step or 0) * 2, 0.1, 0.25)
-    remote.poll, remote.step = t, step
+    local slow = if step >= 0.06 and step <= 0.25 then 1 else 0
+    remote.wait = if slow + remote.s1 + remote.s2 + remote.s3 >= 2 then 0.25 else 0.1
+    remote.poll, remote.s1, remote.s2, remote.s3 = t, slow, remote.s1, remote.s2
     if same and t - remote.at < 0.4 then return end
     if phase == "closed" or not owns_call(owner, phase) then
         remote.retired = owner
@@ -113,7 +115,7 @@ local function report_call(call, phase)
         phase, same = "closed", false
     end
     if not same then remote.pending = nil end
-    remote.previous = if same and t - remote.at <= 0.5 then remote.revision else nil
+    remote.previousAt = if same then remote.at else nil
     remote.revision += 1
     remote.owner = if phase == "closed" then nil else owner
     remote.phase, remote.at = phase, t
@@ -130,8 +132,23 @@ end
 local function matches_call(p, t)
     if not t or not same_call(p) then return false end
     local age = t - remote.at
-    return age >= 0 and age <= 0.5 and (p.revision == remote.revision
-        or (age <= 0.1 and remote.previous ~= nil and p.revision == remote.previous))
+    if age < 0 then return false end
+    local current = p.revision == remote.revision
+    local previous = remote.previousAt and p.revision == remote.revision - 1
+    if p.received_ms == nil then
+        return (current and age <= 0.5)
+            or (previous and age <= 0.1 and remote.at - remote.previousAt <= 0.5)
+    end
+    -- Host admission is relative to the exact original report. Subtract
+    -- its age at receipt, never the age of a newer heartbeat. At most one
+    -- renewal and 250 ms of transport through the game thread are allowed.
+    local ms = p.received_ms
+    if type(ms) ~= "number" or ms % 1 ~= 0 or ms < 0 or ms > 500 then return false end
+    local start = if current then remote.at elseif previous then remote.previousAt else nil
+    if not start then return false end
+    local received = start + ms / 1000
+    return received <= remote.at + (if current then age else 0)
+        and t - received < 0.251 -- offset rounded down to whole milliseconds
 end
 
 local function request_call(p)
@@ -140,8 +157,7 @@ local function request_call(p)
     if not matches_call(p, t) then return end
     if (p.phase == "ringing" and (p.action == "answer" or p.action == "decline"))
         or (p.phase == "connected" and p.action == "hangup") then
-        -- matches_call has already checked the wire revision, including
-        -- its 100 ms handover grace. Bind to this exact poll's heartbeat.
+        -- Bind the validated tap to this exact poll's heartbeat.
         remote.pending = {owner=p.owner, phase=p.phase, revision=remote.revision, action=p.action,
             at=t, budget=remote.wait}
     end
@@ -478,6 +494,63 @@ pad = "B"
 tick(0.16)
 last("closed")
 assert(contact:call_info() == nil)
+
+-- The handset tap reached the host before renewal, then the game bus
+-- delivered it just over 100 ms after the next report (REDMAGIC trace).
+local function admitted(p, action, ms)
+    listener({owner=p.owner, phase=p.phase, revision=p.revision, action=action, received_ms=ms})
+end
+-- REDMAGIC at 8 FPS alternated short catch-up ticks with long frames.
+-- Answer was delivered 9 ms after a poll and waited 189 ms for the next.
+assert(contact:call_incoming())
+local uneven = last("ringing")
+tick(0.070)
+tick(0.003)
+tick(0.071)
+tick(0.096)
+clock += 0.009
+admitted(uneven, "answer", 152)
+tick(0.189)
+assert(contact:call_info().phase == "connected", "lost answer on uneven frames")
+command(last("connected"), "hangup")
+tick(0.12) -- no inherited grace after a phase change
+assert(contact:call_info().phase == "connected" and contact:hangup())
+assert(contact:call_incoming())
+tick(0.016)
+tick(0.170)
+tick(0.016)
+command(last("ringing"), "answer")
+tick(0.12) -- one hitch cannot extend a tap
+assert(contact:call_info().phase == "ringing" and contact:decline())
+
+previous = slow_call()
+clock += 0.10046
+admitted(previous, "answer", 390)
+tick(0.099)
+assert(contact:call_info().phase == "connected", "lost tap during host to VISE delivery")
+assert(contact:hangup())
+assert(contact:call_incoming())
+local late = last("ringing")
+tick(0.16)
+tick(0.16)
+tick(0.202) -- prior report aged past 500 ms while the tap was already queued
+admitted(late, "decline", 350)
+tick(0.16)
+last("closed")
+previous = slow_call()
+clock += 0.11
+for _, bad in {false, "420", -1, 501, 440.5, 300, 0/0} do
+    admitted(previous, "answer", bad)
+end
+tick(0.14)
+assert(contact:call_info().phase == "ringing" and contact:decline())
+previous = slow_call()
+clock += 0.11
+admitted(previous, "answer", 400)
+activeID += 1
+tick(0.14)
+last("closed")
+assert(contact:call_info().phase == "ringing" and contact:decline())
 
 -- A different script can replace the one native slot without reporting
 -- to iFruit. Only our remote offer closes. The mod still owns local keys.
