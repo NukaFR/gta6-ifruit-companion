@@ -70,12 +70,17 @@ local function phone_sound(cue: number)
             ifruit_sound(0xC45824E7)
         end"#,
     )?;
+    edit(
+        &mut s,
+        "type CallState = {",
+        "type CallState = {\n    ifruit_attempt: number?,\n    ifruit_retired: boolean?,",
+    )?;
     // VISE delivers events outside poll_keys too. Never call the mod's handlers
     // from inside a subscriber. Sample the real clock to expire stalled input.
     edit(
         &mut s,
         "local function native_call_show(call: CallState, rec: ContactRec?)",
-        r#"local remote = { revision = 0 }
+        r#"local remote = { revision = 0, serial = 0 }
 local function remote_time()
     local time = (vise :: any).time
     if type(time) == "table" and type(time.clock) == "function" then
@@ -87,26 +92,34 @@ end
 
 -- A second script can replace VISE's single call slot. Read its snapshot
 -- only when publishing an offer or about to consume a remote press.
-local function owns_call(owner, phase)
+local function owns_call(call, phase)
     local phone = phone_api()
     if not phone or type(phone.call_state) ~= "function" then return false end
+    if phase ~= "dialing" and not call.native_call then return false end
     local ok, state = pcall(phone.call_state)
-    return ok and type(state) == "table" and state.active_id == owner and state.state == phase
+    if not ok or type(state) ~= "table" then return false end
+    if phase == "dialing" then
+        return not call.native_call and state.active_id == 0 and state.is_on_call == false
+            and (state.state == "idle" or state.state == "ended")
+    end
+    return state.active_id == call.native_call and state.state == phase
 end
 
--- No outgoing slot exists during dialling. Once connected, the same
--- native handle and ownership checks apply in both directions.
-local function controllable(call)
-    return call.direction == "in" or (call.direction == "out" and call.phase == "connected")
+-- PhoneComms calls both directions "ringing" but creates no native
+-- outgoing slot until connection. Use this subscriber's unique VISE
+-- event token and a per-attempt serial across both outgoing phases.
+local function phase_of(call)
+    return if call.direction == "out" and call.phase == "ringing" then "dialing" else call.phase
 end
 
 local function report_call(call, phase)
-    local owner = call.native_call
-    if not remote.token or not controllable(call) or type(owner) ~= "number"
-        or owner <= 0 or owner > 4294967295 or owner % 1 ~= 0 or owner == remote.retired then return end
+    local owner = call.ifruit_attempt or call.native_call
+    local dialer = if call.ifruit_attempt then remote.token else nil
+    if not remote.token or call.ifruit_retired or type(owner) ~= "number"
+        or owner <= 0 or owner > 4294967295 or owner % 1 ~= 0 then return end
     local t = remote_time()
     if phase ~= "closed" and (live_call ~= call or not t) then return end
-    local same = owner == remote.owner and phase == remote.phase
+    local same = owner == remote.owner and dialer == remote.dialer and phase == remote.phase
     -- Slow frames often alternate with very short catch-up polls. Require
     -- two slow intervals in the last four so one hitch cannot extend a tap.
     if not same then remote.s1, remote.s2, remote.s3 = 0, 0, 0 end
@@ -115,26 +128,28 @@ local function report_call(call, phase)
     remote.wait = if slow + remote.s1 + remote.s2 + remote.s3 >= 2 then 0.25 else 0.1
     remote.poll, remote.s1, remote.s2, remote.s3 = t, slow, remote.s1, remote.s2
     if same and t - remote.at < 0.4 then return end
-    if phase == "closed" or not owns_call(owner, phase) then
-        remote.retired = owner
-        if remote.owner ~= owner then return end
+    if phase == "closed" or not owns_call(call, phase) then
+        call.ifruit_retired = true
+        if remote.owner ~= owner or remote.dialer ~= dialer then return end
         phase, same = "closed", false
     end
     if not same then remote.pending = nil end
     remote.previousAt = if same then remote.at else nil
     remote.revision += 1
     remote.owner = if phase == "closed" then nil else owner
+    remote.dialer = dialer
     remote.phase, remote.at = phase, t
     local elapsed = if phase == "connected" then math.floor(call.elapsed_ms / 1000) else nil
     emit("ifruit:call_v1", {owner=owner, phase=phase, name=call.name, revision=remote.revision,
-        elapsed_s=elapsed})
+        dialer=dialer, elapsed_s=elapsed})
 end
 
 local function same_call(p)
     local call = live_call
     return remote.token and remote.owner and type(p) == "table"
-        and call and controllable(call) and call.native_call == remote.owner
-        and p.owner == remote.owner and call.phase == remote.phase and p.phase == remote.phase
+        and call and not call.ifruit_retired and (call.ifruit_attempt or call.native_call) == remote.owner
+        and p.dialer == remote.dialer and (if call.ifruit_attempt then remote.token else nil) == remote.dialer
+        and p.owner == remote.owner and phase_of(call) == remote.phase and p.phase == remote.phase
 end
 
 local function matches_call(p, t)
@@ -164,9 +179,10 @@ local function request_call(p)
     local t = remote_time()
     if not matches_call(p, t) then return end
     if (p.phase == "ringing" and (p.action == "answer" or p.action == "decline"))
+        or (p.phase == "dialing" and p.action == "cancel")
         or (p.phase == "connected" and p.action == "hangup") then
         -- Bind the validated tap to this exact poll's heartbeat.
-        remote.pending = {owner=p.owner, phase=p.phase, revision=remote.revision, action=p.action,
+        remote.pending = {owner=p.owner, dialer=p.dialer, phase=p.phase, revision=remote.revision, action=p.action,
             at=t, budget=remote.wait}
     end
 end
@@ -174,16 +190,29 @@ end
 local bus = (vise :: any).events
 if type(bus) == "table" and type(bus.on) == "function" and type(bus.emit) == "function" then
     local ok, token = pcall(bus.on, "ifruit:call_input_v1", request_call)
-    if ok and type(token) == "number" and token > 0 then remote.token = token end
+    if ok and type(token) == "number" and token > 0 and token <= 4294967295 and token % 1 == 0 then
+        remote.token = token
+    end
 end
 
 local function native_call_show(call: CallState, rec: ContactRec?)"#,
     )?;
     edit(
         &mut s,
-        "    call.native_call = nil",
-        r#"    report_call(call, "closed")
-    call.native_call = nil"#,
+        "    live_call = call",
+        r#"    if direction == "out" then
+        remote.serial += 1
+        call.ifruit_attempt = remote.serial
+    end
+    live_call = call"#,
+    )?;
+    // A cancelled call has no native handle. Withdraw its prompt before
+    // the early return, including on unload or PhoneComms.clear().
+    edit(
+        &mut s,
+        "local function native_call_end(call: CallState)",
+        r#"local function native_call_end(call: CallState)
+    report_call(call, "closed")"#,
     )?;
     edit(
         &mut s,
@@ -204,7 +233,7 @@ local function native_call_show(call: CallState, rec: ContactRec?)"#,
         r#"            end_call(if incoming then "decline" elseif call.phase == "ringing" then "cancel" else "hangup")
         end"#,
         r#"            end_call(if incoming then "decline" elseif call.phase == "ringing" then "cancel" else "hangup")
-        elseif remote.token and controllable(call) then
+        elseif remote.token then
             local pending = remote.pending
             remote.pending = nil
             if pending then
@@ -213,12 +242,12 @@ local function native_call_show(call: CallState, rec: ContactRec?)"#,
                 -- itself. The previous report may now be due for renewal.
                 if t and pending.revision == remote.revision and same_call(pending)
                     and t >= pending.at and t - pending.at <= pending.budget then
-                    if not owns_call(pending.owner, pending.phase) then report_call(call, "closed")
+                    if not owns_call(call, pending.phase) then report_call(call, "closed")
                     elseif pending.action == "answer" then connect_call(call)
                     else end_call(pending.action) end
                 end
             end
-            if live_call == call then report_call(call, call.phase) end
+            if live_call == call then report_call(call, phase_of(call)) end
         end"#,
     )?;
     edit(
@@ -272,7 +301,7 @@ local vise = {
         end,
         call_state = function()
             reads += 1
-            return {active_id=activeID, state=nativePhase, applied=false}
+            return {active_id=activeID, state=nativePhase, applied=false, is_on_call=false}
         end,
     } },
     native = {
@@ -357,16 +386,18 @@ ended = true
 
 local function last(phase)
     local p = reports[#reports]
-    assert(p and p.owner == nextID and p.phase == phase and p.name == "Private name")
+    assert(p and p.phase == phase and p.name == "Private name", "expected phase " .. phase)
+    if p.dialer then assert(p.dialer == 123 and p.owner > 0)
+    else assert(p.owner == nextID and phase ~= "dialing") end
     assert(p.revision > 0 and p.revision % 1 == 0)
-    for k in p do assert(k == "owner" or k == "phase" or k == "name" or k == "revision" or k == "elapsed_s") end
+    for k in p do assert(k == "owner" or k == "phase" or k == "name" or k == "revision" or k == "elapsed_s" or k == "dialer") end
     if phase == "connected" then assert(type(p.elapsed_s) == "number" and p.elapsed_s >= 0 and p.elapsed_s % 1 == 0)
     else assert(p.elapsed_s == nil) end
     if #reports > 1 then assert(p.revision > reports[#reports-1].revision) end
     return p
 end
 local function command(p, action)
-    listener({owner=p.owner, phase=p.phase, revision=p.revision, action=action})
+    listener({owner=p.owner, dialer=p.dialer, phase=p.phase, revision=p.revision, action=action})
 end
 local function tick(dt)
     clock += dt
@@ -602,19 +633,43 @@ for _, unavailable in {false, function() error("offline") end, function() return
     assert(#reports == count)
 end
 phone.call_state = query
--- Outgoing calls own no native slot while dialling. Only a verified
--- connection can offer End call, even if a previous call still has a tap.
-beforeReads = reads
+-- A cancellation uses only the originating adapter and attempt. A
+-- generic call event, a different subscriber or a stale tap cannot act.
 local priorRings = #rings
 local reasons = {}
 local out = {connect_ms=800, on_hangup=function(_,reason) table.insert(reasons,reason) end}
+activeID, nativePhase = 0, "idle"
+assert(contact:start_call(out))
+tick(0.02)
+local dial = last("dialing")
+assert(dial.dialer == 123 and activeID == 0 and #rings == priorRings)
+command({owner=dial.owner, phase=dial.phase, revision=dial.revision}, "cancel")
+command({owner=dial.owner, dialer=124, phase=dial.phase, revision=dial.revision}, "cancel")
+command(dial, "hangup")
+command(dial, "answer")
+tick(0.02)
+assert(contact:call_info().phase == "ringing")
+command(dial, "cancel")
+command(dial, "cancel")
+tick(0.02)
+assert(contact:call_info() == nil and #reasons == 1 and reasons[1] == "cancel")
+last("closed")
+assert(activeID == 0 and #rings == priorRings)
+table.clear(reasons)
 assert(contact:start_call(out))
 tick(0.41)
-assert(#reports == count and reads == beforeReads and #rings == priorRings)
-command(connected, "hangup")
-tick(0.40)
+local secondDial = last("dialing")
+assert(secondDial.owner ~= dial.owner)
+command(dial, "cancel")
+tick(0.02)
+assert(contact:call_info().phase == "ringing")
+-- The call connects between the subscriber and the input poll.
+command(secondDial, "cancel")
+tick(0.38)
 local dialled = last("connected")
-assert(dialled.elapsed_s == 0 and #rings == priorRings)
+assert(dialled.elapsed_s == 0 and #rings == priorRings and dialled.owner == secondDial.owner)
+command(secondDial, "cancel")
+command(dialled, "cancel")
 command(dialled, "decline")
 command(dialled, "answer")
 tick(0.02)
@@ -640,12 +695,26 @@ tick(0.02)
 last("closed")
 assert(#reasons == 1 and contact:call_info().phase == "connected")
 assert(contact:hangup())
-count, beforeReads = #reports, reads
+-- Do not cancel a script call if a native call took the slot.
+activeID, nativePhase = 0, "ended"
 assert(contact:start_call(out))
+tick(0.02)
+command(last("dialing"), "cancel")
+activeID, nativePhase = 999, "connected"
+tick(0.02)
+last("closed")
+assert(activeID == 999 and contact:call_info().phase == "ringing")
+assert(contact:hangup() and activeID == 999)
+count = #reports
+assert(contact:start_call(out))
+tick(0.02)
+assert(#reports == count)
 key = "DOWN"
 tick(0.02)
 assert(contact:call_info() == nil and reasons[#reasons] == "cancel")
-assert(#reports == count and reads == beforeReads)
+assert(activeID == 999 and #reports == count)
+activeID, nativePhase = 0, "idle"
+beforeReads = reads
 refused = true
 assert(contact:start_call({connect_ms=0}))
 tick(0.41)

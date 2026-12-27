@@ -76,7 +76,7 @@ public final class PhonePromptTest {
         require(PhonePrompt.call(1, 1, "connected", "M", 1) != null, "minimum lifetime");
         PhonePrompt.Stream stream = new PhonePrompt.Stream();
         PhonePrompt call = stream.refresh(ring(1), 500, 125);
-        require(call.name.equals("Marina") && !call.connected, "plain caller");
+        require(call.name.equals("Marina") && call.phase == PhonePrompt.Phase.RINGING, "plain caller");
         require(call.remaining(600) == 1275, "body and UI delay included");
         PhonePrompt.Tap first = call.tap(PhonePrompt.Action.ANSWER);
         require(stream.refresh(ring(1), 700, 0) == call, "equal heartbeat replaced tap target");
@@ -99,15 +99,25 @@ public final class PhonePromptTest {
         require(stream.refresh(ring(6), 3200, 1500) == null, "stalled frame");
         PhonePrompt connected = stream.refresh(
                 PhonePrompt.call(Integer.MAX_VALUE, 4294967295L, "connected", "Marina", 1800), 3300, 0);
-        require(connected != call && connected.connected, "connected phase");
+        require(connected != call && connected.phase == PhonePrompt.Phase.CONNECTED, "connected phase");
         require(connected.tap(PhonePrompt.Action.ANSWER) == null
                 && connected.tap(PhonePrompt.Action.DECLINE) == null, "connected choices");
         require(connected.tap(PhonePrompt.Action.HANGUP).json.equals(
                 "{\"t\":\"phone_call\",\"call_id\":2147483647,\"revision\":4294967295,\"action\":\"hangup\"}"),
                 "hangup payload");
         require(stream.refresh(null, 3400, 0) == null, "withdrawn");
+        PhonePrompt.Stream pending = new PhonePrompt.Stream();
+        PhonePrompt dialing = pending.refresh(PhonePrompt.call(75, 1, "dialing", "Marina", 1400), 0, 0);
+        require(dialing != null && dialing.phaseLabel().equals("Calling…"), "dialing label");
+        for (PhonePrompt.Action action : PhonePrompt.Action.values())
+            require((dialing.tap(action) != null) == (action == PhonePrompt.Action.CANCEL), "cancel only");
+        require(dialing.tap(PhonePrompt.Action.CANCEL).json.contains("\"action\":\"cancel\""), "cancel tap");
+        require(pending.refresh(PhonePrompt.call(75, 2, "ringing", "Marina", 1400), 100, 0) == null,
+                "same ID cannot switch to incoming");
         PhonePrompt.Stream outgoing = new PhonePrompt.Stream();
         PhonePrompt firstBeat = outgoing.refresh(PhonePrompt.call(77, 1, "connected", "Marina", 1400, 59), 0, 0);
+        require(firstBeat.tap(PhonePrompt.Action.CANCEL) == null && call.tap(PhonePrompt.Action.CANCEL) == null,
+                "cancel cannot affect an incoming or connected call");
         require(firstBeat.phaseLabel().equals("Connected · 00:59"), "call duration");
         PhonePrompt.Tap end = firstBeat.tap(PhonePrompt.Action.HANGUP);
         require(outgoing.refresh(PhonePrompt.call(77, 2, "connected", "Marina", 1400, 60), 400, 0)

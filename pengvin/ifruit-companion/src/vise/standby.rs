@@ -24,6 +24,7 @@ const GRACE: Duration = Duration::from_millis(100);
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Phase {
+    Dialing,
     Ringing,
     Connected,
     Open,
@@ -37,6 +38,9 @@ struct Report {
     revision: u32,
     name: String,
     phase: Phase,
+    // An outgoing attempt belongs to one VISE event subscription.
+    // Its owner is a per-subscription serial, not a native call handle.
+    dialer: Option<std::num::NonZeroU32>,
     elapsed_s: Option<u32>,
     #[serde(skip)]
     offer: Option<Offer>,
@@ -70,6 +74,10 @@ fn parse<T: serde::de::DeserializeOwned>(body: &str) -> Option<T> {
 impl Report {
     fn app(&self) -> Option<&str> {
         self.offer.as_ref().map(|t| t.app.as_str())
+    }
+
+    fn same_owner(&self, other: &Self) -> bool {
+        self.owner == other.owner && self.dialer == other.dialer && self.app() == other.app()
     }
 
     fn same_contents(&self, other: &Self) -> bool {
@@ -116,7 +124,12 @@ pub(crate) struct Actions {
 impl Actions {
     pub(crate) fn report(&self, body: &str, notices: &Notices, now: Instant) {
         if let Some(r) = parse::<Report>(body)
-            && r.phase != Phase::Open
+            && match r.phase {
+                Phase::Dialing => r.dialer.is_some(),
+                Phase::Ringing => r.dialer.is_none(),
+                Phase::Connected | Phase::Closed => true,
+                Phase::Open => false,
+            }
         {
             self.update(r, Some(notices), now);
         }
@@ -157,6 +170,7 @@ impl Actions {
                 revision: t.revision,
                 name: t.name,
                 phase: t.phase,
+                dialer: None,
                 elapsed_s: None,
                 offer: Some(offer),
             },
@@ -176,8 +190,7 @@ impl Actions {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         if r.phase == Phase::Closed {
             if let Some(c) = slot.as_ref()
-                && c.report.owner == r.owner
-                && c.report.app() == r.app()
+                && c.report.same_owner(&r)
                 && c.report.revision <= r.revision
             {
                 // A withdrawn, conflicted or expired prompt is not evidence
@@ -201,7 +214,7 @@ impl Actions {
             if c.conflict {
                 return;
             }
-            if c.report.owner != r.owner || c.report.app() != r.app() {
+            if !c.report.same_owner(&r) {
                 // Each slot handles one request at a time. Never choose between
                 // conflicting scripts while either can still receive a tap.
                 c.pending = None;
@@ -325,6 +338,7 @@ impl Actions {
                 return false;
             }
             let action = match (c.report.phase, action) {
+                (Phase::Dialing, "cancel") => "cancel",
                 (Phase::Ringing, "answer") => "answer",
                 (Phase::Ringing | Phase::Open, "decline") => "decline",
                 (Phase::Open, "accept") => "accept",
@@ -375,6 +389,9 @@ impl Actions {
                 "ifruit:offer_input_v1"
             } else {
                 data["phase"] = json!(c.report.phase);
+                if let Some(token) = c.report.dialer {
+                    data["dialer"] = json!(token);
+                }
                 if let Some(offset) = p.received_ms {
                     data["received_ms"] = json!(offset);
                 }
@@ -443,6 +460,45 @@ mod tests {
     fn report(calls: &Actions, owner: u32, revision: u32, phase: &str, at: Instant) {
         let body = json!({"name":"Marina","owner":owner,"revision":revision,"phase":phase});
         calls.report(&body.to_string(), &Notices::default(), at);
+    }
+
+    #[test]
+    fn only_the_current_dialer_can_cancel_before_connection() {
+        let calls = Actions::default();
+        let now = Instant::now();
+        let beat = |dialer, revision, phase| {
+            let msg = json!({"name":"Marina","owner":1,"dialer":dialer,"revision":revision,"phase":phase});
+            calls.report(&msg.to_string(), &Notices::default(), now);
+        };
+        report(&calls, 1, 1, "dialing", now);
+        beat(0, 1, "dialing");
+        beat(22, 1, "ringing");
+        assert!(calls.version(now).is_none());
+        beat(22, 1, "dialing");
+        let (id, _) = calls.version(now).unwrap();
+        assert_eq!(calls.json(now)["phase"], "dialing");
+        assert!(calls.json(now).get("dialer").is_none());
+        for action in ["decline", "answer", "hangup"] {
+            assert!(!calls.queue(1, id, 1, action, now));
+        }
+        assert!(calls.queue(1, id, 1, "cancel", now));
+        let sent: Value = serde_json::from_str(&calls.take(true, now).unwrap()).unwrap();
+        assert_eq!(sent["payload"]["dialer"], 22);
+        assert_eq!(sent["payload"]["action"], "cancel");
+        beat(23, 2, "closed");
+        assert_eq!(calls.version(now), Some((id, 1)));
+        beat(22, 2, "connected");
+        let (fresh, _) = calls.version(now).unwrap();
+        assert_ne!(fresh, id);
+        assert!(!calls.queue(1, id, 1, "cancel", now));
+        assert!(!calls.queue(1, fresh, 2, "cancel", now));
+        assert!(calls.queue(1, fresh, 2, "hangup", now));
+        beat(22, 3, "closed");
+        assert!(calls.take(true, now).is_none());
+        beat(22, 4, "dialing");
+        beat(23, 4, "dialing");
+        assert!(calls.version(now).is_none());
+        assert!(calls.protected(now));
     }
 
     #[test]

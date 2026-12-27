@@ -4,8 +4,11 @@ import java.nio.charset.StandardCharsets;
 
 /** One live standby prompt. Call and offer IDs have independent namespaces. */
 final class PhonePrompt {
+    enum Phase { RINGING, DIALING, CONNECTED, OFFER }
+
     enum Action {
-        ANSWER("answer"), DECLINE("decline"), HANGUP("hangup"), LATER("later"), ACCEPT("accept");
+        ANSWER("answer"), DECLINE("decline"), HANGUP("hangup"), CANCEL("cancel"),
+        LATER("later"), ACCEPT("accept");
 
         final String wire;
         Action(String wire) { this.wire = wire; }
@@ -13,18 +16,18 @@ final class PhonePrompt {
 
     final int id;
     final String name, app, body;
-    final boolean connected;
+    final Phase phase;
     private final int remainingMs;
     private volatile long revision;
     private volatile long until;
     private volatile int seconds;
 
-    private PhonePrompt(int id, long revision, String name, boolean connected, int remainingMs,
+    private PhonePrompt(int id, long revision, String name, Phase phase, int remainingMs,
                         String app, String body, int seconds) {
         this.id = id;
         this.revision = revision;
         this.name = name;
-        this.connected = connected;
+        this.phase = phase;
         this.remainingMs = remainingMs;
         this.app = app;
         this.body = body;
@@ -45,18 +48,23 @@ final class PhonePrompt {
 
     static PhonePrompt call(Object id, Object revision, Object phase, Object name, Object remaining,
                             Object elapsed) {
-        if (!valid(id, revision, remaining, 1800)
-                || !("ringing".equals(phase) || "connected".equals(phase))) return null;
+        if (!valid(id, revision, remaining, 1800)) return null;
+        Phase state;
+        if ("ringing".equals(phase)) state = Phase.RINGING;
+        else if ("dialing".equals(phase)) state = Phase.DIALING;
+        else if ("connected".equals(phase)) state = Phase.CONNECTED;
+        else return null;
         int duration = elapsed instanceof Integer && (int)elapsed >= 0 && (int)elapsed < 86400
                 ? (int)elapsed : -1;
         String label = CompanionClient.Notice.plain(name, 128);
         return label.isEmpty() ? null : new PhonePrompt((int)id, ((Number)revision).longValue(),
-                label, "connected".equals(phase), (int)remaining, "", "", duration);
+                label, state, (int)remaining, "", "", duration);
     }
 
     // Match the game's own clock, including pauses and late connections.
     String phaseLabel() {
-        if (!connected) return "Incoming call";
+        if (phase == Phase.DIALING) return "Calling…";
+        if (phase == Phase.RINGING) return "Incoming call";
         int elapsed = seconds;
         return elapsed < 0 ? "Connected" : String.format(java.util.Locale.ROOT,
                 "Connected · %02d:%02d", elapsed / 60, elapsed % 60);
@@ -73,11 +81,11 @@ final class PhonePrompt {
         if (label.isEmpty() || sender.isEmpty() || text.isEmpty()
                 || sender.getBytes(StandardCharsets.UTF_8).length > 64
                 || text.getBytes(StandardCharsets.UTF_8).length > 240) return null;
-        return new PhonePrompt((int)id, ((Number)revision).longValue(), sender, false,
+        return new PhonePrompt((int)id, ((Number)revision).longValue(), sender, Phase.OFFER,
                 (int)remaining, label, text, (int)seconds);
     }
 
-    boolean isOffer() { return !app.isEmpty(); }
+    boolean isOffer() { return phase == Phase.OFFER; }
 
     // Armed only by a foreground viewer yielding its own socket. An ordinary
     // withdrawal (lost focus, timeout, another viewer) must never wake video.
@@ -139,7 +147,7 @@ final class PhonePrompt {
             PhonePrompt prior = current;
             if (prior != null && prior.isOffer() == next.isOffer() && prior.id == next.id
                     && prior.remaining(receivedAt) > 0) {
-                if (prior.connected != next.connected || !prior.name.equals(next.name)
+                if (prior.phase != next.phase || !prior.name.equals(next.name)
                         || !prior.app.equals(next.app) || !prior.body.equals(next.body))
                     return current = null;
                 prior.revision = next.revision;
@@ -169,10 +177,21 @@ final class PhonePrompt {
     }
 
     Tap tap(Action action) {
-        if (isOffer()) {
-            if (action != Action.ACCEPT && action != Action.LATER && action != Action.DECLINE) return null;
-        } else if (connected ? action != Action.HANGUP : action != Action.ANSWER && action != Action.DECLINE) {
-            return null;
+        switch (phase) {
+            case OFFER:
+                if (action != Action.ACCEPT && action != Action.LATER && action != Action.DECLINE) return null;
+                break;
+            case RINGING:
+                if (action != Action.ANSWER && action != Action.DECLINE) return null;
+                break;
+            case DIALING:
+                if (action != Action.CANCEL) return null;
+                break;
+            case CONNECTED:
+                if (action != Action.HANGUP) return null;
+                break;
+            default:
+                return null;
         }
         return new Tap(this, action);
     }

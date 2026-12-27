@@ -10,7 +10,7 @@ import java.util.concurrent.Executor;
 
 /** A standby action never opens a video session or sends a game key. */
 final class PromptControls {
-    private final View root, callCard, answer, decline, hangup, wakeHint, offerCard, offerScroll;
+    private final View root, callCard, answer, decline, cancelCall, hangup, wakeHint, offerCard, offerScroll;
     private final View[] buttons;
     private final TextView name, phase, offerApp, offerName, offerBody, offerTime;
     private final WsClient.Listener standby;
@@ -47,8 +47,9 @@ final class PromptControls {
         offerScroll = root.findViewById(R.id.offerScroll);
         answer = bind(R.id.callAnswer, PhonePrompt.Action.ANSWER);
         decline = bind(R.id.callDecline, PhonePrompt.Action.DECLINE);
+        cancelCall = bind(R.id.callCancel, PhonePrompt.Action.CANCEL);
         hangup = bind(R.id.callHangup, PhonePrompt.Action.HANGUP);
-        buttons = new View[]{answer, decline, hangup,
+        buttons = new View[]{answer, decline, cancelCall, hangup,
                 bind(R.id.offerDecline, PhonePrompt.Action.DECLINE),
                 bind(R.id.offerLater, PhonePrompt.Action.LATER),
                 bind(R.id.offerAccept, PhonePrompt.Action.ACCEPT)};
@@ -127,9 +128,10 @@ final class PromptControls {
                 offerCard.setVisibility(View.VISIBLE);
             } else {
                 name.setText(prompt.name);
-                answer.setVisibility(prompt.connected ? View.GONE : View.VISIBLE);
-                decline.setVisibility(prompt.connected ? View.GONE : View.VISIBLE);
-                hangup.setVisibility(prompt.connected ? View.VISIBLE : View.GONE);
+                answer.setVisibility(prompt.phase == PhonePrompt.Phase.RINGING ? View.VISIBLE : View.GONE);
+                decline.setVisibility(prompt.phase == PhonePrompt.Phase.RINGING ? View.VISIBLE : View.GONE);
+                cancelCall.setVisibility(prompt.phase == PhonePrompt.Phase.DIALING ? View.VISIBLE : View.GONE);
+                hangup.setVisibility(prompt.phase == PhonePrompt.Phase.CONNECTED ? View.VISIBLE : View.GONE);
                 wakeHint.setVisibility(View.INVISIBLE);
                 callCard.setVisibility(View.VISIBLE);
             }

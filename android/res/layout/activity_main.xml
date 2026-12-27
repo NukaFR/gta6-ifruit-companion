@@ -59,6 +59,8 @@
                         <Button android:id="@+id/callDecline" style="@style/CallAction" android:text="Decline"/>
                         <Button android:id="@+id/callAnswer" style="@style/CallAction" android:text="Answer"
                             android:backgroundTint="#08774F"/>
+                        <Button android:id="@+id/callCancel" style="@style/CallAction" android:text="Cancel"
+                            android:visibility="gone"/>
                         <Button android:id="@+id/callHangup" style="@style/CallAction" android:text="End call"
                             android:visibility="gone"/>
                     </LinearLayout>

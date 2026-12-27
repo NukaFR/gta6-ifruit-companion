@@ -222,13 +222,13 @@ When a tap matches the current call report, the host records when it arrived. Ph
 
 PhoneComms checks the tap again on the next input poll. The usual wait for that poll is 100 ms. If at least two of the last four intervals in this phase took 60 to 250 ms, PhoneComms allows 250 ms for the next poll. The same native call must remain active in the same phase. A local button press takes priority and the companion never retries a tap.
 
-A notification, ringtone or `vise.phone.call_started` event alone can only create a preview. For outgoing calls started with `contact:start_call`, the mod handles dialing and cancellation. Once the game confirms the connected call belongs to the script, Android offers **End call**. It follows the same hangup callback as a local press. No Answer or Decline buttons appear for outgoing calls. If the mod supplies its own call UI, leave that UI in control.
+A notification, ringtone or `vise.phone.call_started` event alone can only create a preview. For outgoing calls started with `contact:start_call`, Android offers **Cancel** while the game’s call slot is idle. A successful cancellation runs the usual `on_hangup` callback with reason `cancel`. An instant connection can skip this step. Once the game confirms the script owns the connected call, Android offers **End call** with a fresh ID. Releasing a held Cancel button after connection leaves the conversation running. If the mod supplies its own call UI, leave that UI in control.
 
 For a supported call over the native iFruit screen, the companion can pause a single viewer and switch to standby. Keep using the same PhoneComms callbacks. Android waits for the game to identify the call again after the video stream closes.
 
 To test with a copied save and a disposable VISE profile, copy [phone-actions.luau](tests/phone-actions.luau) into the profile's `.pengvin/data/vise/user-scripts` directory. Open iFruit and stow it with Android in the foreground. Answer the first test call, end it and decline the second. Check the VISE log for one answer, one hangup and one decline.
 
-To check both directions, use [phone-outgoing.luau](tests/phone-outgoing.luau) by itself in the same disposable setup. Leave the native iFruit screen open for eight seconds. Confirm the call timer advances and tap **End call**. Once the picture returns, put iFruit away and wait for the incoming call. Answer it, then hang up. Check the VISE log for one hangup per call and an answer only on the incoming call.
+To check both directions, use [phone-outgoing.luau](tests/phone-outgoing.luau) by itself in the same disposable setup. Leave the native iFruit screen open for five seconds. Tap **Cancel** on the first attempt. On the second attempt, press and hold **Cancel** until **End call** appears. Release, confirm the timer advances, then tap **End call**. Once the picture returns, put iFruit away and wait for the incoming call. Answer it, then hang up. Check the VISE log for one cancellation, two hangups and an answer only on the incoming call.
 
 ## Standby previews
 

@@ -821,6 +821,35 @@ mod tests {
     }
 
     #[test]
+    fn connection_retires_a_queued_cancel_without_sending_game_input() {
+        use std::time::Instant;
+        let bridge = Arc::new(Bridge::new(server::Config::test_config()));
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.ready.store(true, Ordering::Release);
+        let socket = server::TouchSession::new(&bridge);
+        let report = |phase: &str, revision: u32| {
+            let body =
+                json!({"owner":1, "dialer":7, "name":"Marina", "phase":phase, "revision":revision});
+            bridge
+                .calls
+                .report(&body.to_string(), &bridge.notices, Instant::now());
+            bridge.status_json()["phone_call"]["id"].as_u64().unwrap()
+        };
+        let cancel = |id: u64, revision: u32| {
+            let cmd = json!({"t":"phone_call","call_id":id,"revision":revision,"action":"cancel"});
+            handle_command(&bridge, &socket, &cmd.to_string())
+        };
+        let dialing = report("dialing", 1);
+        assert!(cancel(dialing, 1).is_none());
+        let connected = report("connected", 2);
+        assert_ne!(dialing, connected);
+        assert!(bridge.calls.take(true, Instant::now()).is_none());
+        assert!(cancel(dialing, 1).is_some());
+        assert!(cancel(connected, 2).is_some());
+        assert_eq!(bridge.pop_command(), None);
+    }
+
+    #[test]
     fn phone_call_commands_require_a_live_phase_and_cannot_enter_the_input_queue() {
         let bridge = Arc::new(Bridge::new(server::Config::test_config()));
         bridge.window_focused.store(true, Ordering::Release);
