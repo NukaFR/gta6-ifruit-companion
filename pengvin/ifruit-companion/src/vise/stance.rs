@@ -64,13 +64,18 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
     local allowed = { up=true, down=true, left=true, right=true, accept=true, back=true }
     local function gesture(blocked,rows,sel,press,fire)
         if not remote or not drawn then return nil end
-        if blocked or not phone_is_open() or phone_entity() ~= phone.on then forget() return nil end
+        if not phone_is_open() or phone_entity() ~= phone.on then forget() return nil end
         local ok, shown = call("HUD::_GET_ENTITY_RENDER_TARGET_ID", "h,i32->i32", phone.on, 0)
         if not ok or (shown ~= phone.rt and (verified or phone.was < 0 or shown ~= phone.was)) then
             forget()
             return nil
         end
         if shown == phone.rt then verified = true end
+        if blocked then
+            if remote.physical then return nil,nil,remote.physical(phone.rt,drawn,token()) end
+            forget()
+            return nil
+        end
         local kind, where, ms, confirm = remote.step(phone.rt,drawn,token(),false,allowed,rects.hit)
         if not kind then return nil end
         if where then
@@ -101,14 +106,16 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         &mut s,
         "        local sel = sel_of(app.page)",
         r#"        local sel = sel_of(app.page)
-        local remoteMs, confirm = gesture(physical,rows,sel,press,fire)
+        local remoteMs, confirm, play = gesture(physical,rows,sel,press,fire)
+        local r0, c0 = sel[1], sel[2]
         local before, part, asking = accepted, app.part, clock < app.confirm_erase"#,
     )?;
     edit(
         &mut s,
         "                app.part = (app.part - 1 + dir) % #PARTS + 1",
         r#"                app.part = (app.part - 1 + dir) % #PARTS + 1
-                if confirm and app.part ~= part then confirm() end"#,
+                if confirm and app.part ~= part then confirm() end
+                if play and app.part ~= part then play("move") end"#,
     )?;
     edit(
         &mut s,
@@ -118,14 +125,35 @@ pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
         r#"        elseif press[BACK] then
             if app.page == "home" then
                 if confirm then confirm() end
+                if play then play("back") end
                 close_app()"#,
     )?;
+    // Holding Accept returns early both on repeating keys and presets.
+    // Click only on an accepted command, never on the initial preset hold.
+    for tail in [
+        "                return\n            end\n        end\n        -- A held on a preset",
+        "            return\n        end\n\n        if fire[UP] then",
+    ] {
+        let indent = &tail[..tail.find("return")?];
+        edit(
+            &mut s,
+            tail,
+            &format!("{indent}if play and accepted ~= before then play(\"select\") end\n{tail}"),
+        )?;
+    }
     let end = "    end\n\n    -- ---------------------------------------------------------- the car you sit in (0.2.0)";
     edit(
         &mut s,
         end,
         &format!(
-            r#"        if confirm and (accepted ~= before or app.part ~= part
+            r#"        if play then
+            if (sel[1] ~= r0 or sel[2] ~= c0) and (fire[UP] or fire[DOWN] or fire[LEFT] or fire[RIGHT]) then
+                play("move")
+            elseif accepted ~= before or app.part ~= part or (not asking and clock < app.confirm_erase) then
+                play(if fire[LEFT] or fire[RIGHT] then "move" else "select")
+            end
+        end
+        if confirm and (accepted ~= before or app.part ~= part
             or (not asking and clock < app.confirm_erase)
             or (not press[ACCEPT] and not press[BACK] and token() ~= drawn)) then
             confirm()

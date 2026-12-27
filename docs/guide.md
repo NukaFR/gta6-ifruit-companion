@@ -233,6 +233,8 @@ With a live PengVIn connection, use the desktop arrow keys to browse a native li
 
 In **Apps**, ViceGarage, The Contractor, TRAP, Boat Hoes, Trailer Hoes, Palmshift, VI-Stance and the FruitBridge launcher, listen for a click when the menu accepts a tap and a tick when a swipe changes the selection. Tapping an empty area or swiping past the end of a list stays silent. With the updated Android app and host, you see your touch immediately and feel a short vibration when the menu accepts it. A click confirms the button press. Check the app for the result of a booking or delivery.
 
+Keyboard and controller navigation also plays on Android in those menus. In VI-Stance, release a preset to apply it or hold to save. Listen for the click when the command is accepted. The separate F6 panel stays silent. In FruitBridge, the sounds follow the launcher and microphone picker. They stop while you use the Android device inside FruitBridge.
+
 PengVIn recognises selected game phone sounds and standard VISE PhoneComms alerts on supported versions. A game ringtone with a matching phone state can also show **iFruit · Ringing…** on standby for up to ten seconds. Check the game for caller details. Dismissing the preview leaves the call alone.
 
 When a PhoneComms call connects or is declined, the Android ringtone stops even if a text chime is still playing. ViceHustling’s standard game ringtone also stops when the mod releases it. This requires both the updated companion mod and Android app.

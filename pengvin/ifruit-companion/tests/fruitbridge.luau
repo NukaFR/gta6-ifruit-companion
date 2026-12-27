@@ -2,7 +2,7 @@
 -- and handset operations end at this in-memory event log.
 local function exercise(noRemote, interrupt)
     local w = {
-        handlers={}, events={}, draw={}, receipts={}, valid=true, open=true,
+        handlers={}, events={}, draw={}, receipts={}, sounds={}, valid=true, open=true,
         screen=5, asked=true, t=1, count=0, challenge=10, seq=0,
     }
     local nop=function() end
@@ -41,7 +41,11 @@ local function exercise(noRemote, interrupt)
            on=function(name,fn) w.handlers[name]=fn end,
            emit=function(name,p)
               if name=="ifruit:page_v1" then
-                  if p.action_seq then table.insert(w.receipts,p.action_seq) else w.page=p end
+                  if p.navigation then
+                      assert(w.page.open and w.page.local_only and w.page.revision==p.revision
+                          and p.challenge==w.challenge and p.target==9 and p.app=="fruitbridge")
+                      table.insert(w.sounds,p.navigation)
+                  elseif p.action_seq then table.insert(w.receipts,p.action_seq) else w.page=p end
                   return
               end
               if name=="fruitbridge.screen.open" then table.insert(w.events,"open "..p.provider)
@@ -128,6 +132,50 @@ local function exercise(noRemote, interrupt)
         return
     end
     assert(w.page.open and w.page.app=="fruitbridge" and w.page.action_receipts, "missing launcher receipts")
+    if interrupt=="lost" then
+        w.seen=27
+        w.key="DOWN"
+        run()
+        assert(#w.sounds==0 and not w.page.open,"lost attachment")
+        feedback(false)
+        return
+    end
+    if interrupt=="physical" then
+        local function press(k,pad)
+            w.key,w.pad=k,pad
+            run(3)
+            w.key,w.pad=nil,nil
+            run(5)
+        end
+        press("UP") -- already at the top
+        assert(#w.sounds==0)
+        send("tap",340)
+        press("DOWN")
+        assert(table.concat(w.sounds,",")=="move","keyboard move wins over remote tap")
+        feedback(false)
+        press(nil,"DPAD_DOWN")
+        press("DOWN") -- bottom of the list
+        press(nil,"A")
+        expect("list")
+        shown("Microphone")
+        press("DOWN")
+        press(nil,"Y")
+        shown("FruitBridge")
+        assert(table.concat(w.sounds,",")=="move,move,select,move,back","picker navigation")
+        table.clear(w.sounds)
+        press("ENTER")
+        press(nil,"DPAD_DOWN")
+        press("ENTER")
+        expect("list,pick 2")
+        shown("FruitBridge")
+        assert(table.concat(w.sounds,",")=="select,move,select","choose a microphone")
+        press(0x08)
+        assert(not w.page.open and w.screen==5)
+        assert(table.concat(w.sounds,",")=="select,move,select,back")
+        expect("")
+        feedback(false)
+        return
+    end
     if interrupt then
         local mic = interrupt=="mic"
         if mic then
@@ -237,6 +285,10 @@ local function exercise(noRemote, interrupt)
     for _,button in {"accept","down","up","tab_right"} do key(button) end
     expect("")
     feedback(false) -- the external display has no remote controls
+    local count=#w.sounds
+    w.key="DOWN" run(2)
+    w.key=nil run(6)
+    assert(#w.sounds==count,"provider input leaked a launcher sound")
     key("back") feedback(true)
     expect("close")
     run(8)
@@ -259,6 +311,8 @@ local function exercise(noRemote, interrupt)
     w.unload("reload")
 end
 exercise(true)
+exercise(false,"physical")
+exercise(false,"lost")
 exercise(false)
 for _,reason in {"mic","key","hand","target","stall","unload"} do exercise(false,reason) end
 print("FruitBridge launcher, confirmations, USB protection, microphone changes and provider isolation passed")

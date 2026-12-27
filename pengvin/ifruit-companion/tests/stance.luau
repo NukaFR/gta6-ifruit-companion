@@ -2,7 +2,7 @@
 -- car or the installed script. The module and controller run their real logic.
 local listen, owner
 local commands, receipts = {}, {}
-local busy = false
+local busy, pad, sounds = false, nil, {}
 local held, panel, shown, fail = nil, false, 35, false
 local function yes() return true end
 local function noop() end
@@ -22,12 +22,16 @@ local vise = {
     end,
     native = {available=yes, handle_valid=yes, call=call},
     gameui = {available=yes, phone={is_open=yes}},
-    input = {pad_connected=yes, is_key_down=function(k) return k == held end},
+    input = {pad_connected=yes, pad_is_down=function(k) return k==pad end, is_key_down=function(k) return k == held end},
     events = {
         on = function(name, f) assert(name == "ifruit:handset_v1") listen = f end,
         emit = function(name, value)
             assert(name == "ifruit:page_v1")
-            if value.action_seq then table.insert(receipts,value.action_seq)
+            if value.navigation then
+                assert(owner.open and owner.local_only and value.challenge==77 and value.target==99
+                    and value.app=="vi_stance" and value.revision==owner.revision)
+                table.insert(sounds,value.navigation)
+            elseif value.action_seq then table.insert(receipts,value.action_seq)
             else owner = value end
         end,
     },
@@ -121,7 +125,8 @@ assert(#commands==5 and #receipts==7)
 probe()
 held=0x28
 send(309,490,1050)
-assert(#commands==5 and #receipts==7 and not owner.open)
+assert(#commands==5 and #receipts==7 and owner.local_only and #sounds==1 and sounds[1]=="move",
+    "physical down must replace a competing remote hold")
 held=nil
 tick()
 probe()
@@ -144,7 +149,10 @@ fail=false
 tick() -- first good paint restores the layout before the next probe
 probe()
 panel=true
+held=0x26
 send(309,490,1050)
+held=nil
+assert(#sounds==1,"F6 panel sound escaped")
 assert(#commands==5 and #receipts==7 and not owner.open and not phone.app.open)
 panel=false
 buffer.writeu32(data,12,1) -- online, no vehicle selected
@@ -154,6 +162,12 @@ probe()
 send(309,640)
 assert(#commands==5 and #receipts==7, "no vehicle")
 probe()
+held=0x0D
+tick()
+held=nil
+tick()
+assert(#sounds==1 and #commands==5,"physical button with no vehicle")
+probe()
 send(309,800)
 assert(#receipts==8 and receipts[8]==seq, "local badge still usable")
 probe()
@@ -162,4 +176,41 @@ assert(#receipts==9 and receipts[9]==seq, "direction on badge")
 probe()
 send(309,800,nil,"back")
 assert(#receipts==10 and receipts[10]==seq and not owner.open and not phone.app.open)
+-- A press starts a preset hold. Only the accepted release or save can click.
+table.clear(sounds)
+buffer.writeu32(data,12,7)
+phone.app.sel.home={1,1}
+phone.open_app()
+for i=1,24 do tick() end
+probe()
+local function press(key,button,n)
+    held,pad=key,button
+    for i=1,n or 1 do tick() end
+    held,pad=nil,nil
+    tick()
+    probe()
+end
+press(0x25)
+assert(#sounds==0,"already at first preset")
+press(nil,"DPAD_RIGHT")
+assert(table.concat(sounds,",")=="move")
+busy=true
+press(0x0D)
+assert(#commands==5 and #sounds==1,"busy preset")
+busy=false
+press(0x0D)
+assert(commands[6]=="air_apply_2" and #sounds==2)
+press(nil,"A",20)
+assert(#commands==7 and commands[7]=="air_save_2" and #sounds==3)
+press(0x28)
+press(0x0D)
+assert(#commands==8 and table.concat(sounds,",")=="move,select,select,move,select")
+local start=#commands
+press(0x0D,nil,15)
+assert(#commands>start+1 and #commands-start==#sounds-5,"repeat ticks must follow accepted commands")
+local count=#sounds
+pad="B"
+tick()
+assert(not phone.app.open and not owner.open and #sounds==count+1 and sounds[#sounds]=="back")
+assert(#receipts==10,"physical feedback acknowledged a remote action")
 print("VI-Stance tap, hold, controls, vehicle change, key, display, draw failure and panel passed")

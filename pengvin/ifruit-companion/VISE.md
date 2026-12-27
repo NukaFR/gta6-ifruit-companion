@@ -76,7 +76,7 @@ For a native worker running inside the same PengVIn process on Linux x86-64, `st
 
 Call `phone.navigation(kind)` once for an accepted keyboard or controller action on a visible page with action receipts enabled. Use `"move"` when the highlight changes, `"select"` when an item opens or activates, and `"back"` when the user leaves a page. The shorthand `phone.moved()` sends `"move"`. If the menu closes, report the action just after its final check and before detaching the display.
 
-These sounds never confirm a touch or vibrate the handset. Skip redraws, locked items, blocked moves and actions from the handset. The Apps folder, ViceGarage, The Contractor, TRAP, Palmshift, Boat Hoes and Trailer Hoes use this API. TRAP reports Select after combining the keyboard, controller and game phone signals for a single press.
+These sounds never confirm a touch or vibrate the handset. Skip redraws, locked items, blocked moves and actions from the handset. The Apps folder, ViceGarage, The Contractor, TRAP, Palmshift, Boat Hoes, Trailer Hoes, VI-Stance and the FruitBridge launcher use this API. TRAP reports Select after combining the keyboard, controller and game phone signals for a single press.
 
 When a physical button takes priority, call `phone.physical(target, drawnKey, currentKey)` **instead of** `step` on every pressed or held tick. Use the same ownership checks and page keys as for touch. This discards pending gestures and keeps Android sound available during a hold. The optional callback works once, until the next poll, close or viewer change. Call it only if the menu accepted the action. Always run your original physical handler, even without a viewer.
 

@@ -45,6 +45,20 @@ local function localOnly(s)
     if s.picking then return provider == "virtual" or live.mic > 0 end
     return options[selected].provider ~= "virtual"
 end
+local function ownsHandset(s)
+    if handset() ~= s.entity then return false end
+    local seen = current(s.entity)
+    return seen == s.target or seen == s.previous
+end
+-- Only launcher and picker input belongs to this page. Never echo a
+-- button typed into the provider or its large window.
+local function localInput(s)
+    if not remote or not remote.physical or not s.attached or s.showing or s.large or s.leaving
+        or not painted or paintedMics ~= mics or painted ~= page(s)
+        or not lastTick or vise.time.clock() - lastTick > 0.45
+        or not ownsHandset(s) then return nil end
+    return remote.physical(s.target, painted, page(s))
+end
 local function remoteInput(s, pressed, hotkey)
     if not remote then return end
     local now = vise.time.clock()
@@ -56,14 +70,17 @@ local function remoteInput(s, pressed, hotkey)
         return
     end
     for _, held in s.held do
-        if held then revoke() return end
+        if held then
+            local play = localInput(s)
+            if not play then revoke() return end
+            prompt = nil
+            return false, play
+        end
     end
     local action, confirm = remote.poll(s.target, painted)
     if not action then return end
     if prompt and prompt.challenge ~= action.challenge then revoke() return end
-    if handset() ~= s.entity then revoke() return end
-    local seen = current(s.entity)
-    if seen ~= s.target and seen ~= s.previous then revoke() return end
+    if not ownsHandset(s) then revoke() return end
     -- Confirm once at the point the launcher accepts a change. The
     -- provider and microphone plugin remain responsible for their own work.
     local function accepted()
@@ -172,13 +189,46 @@ local function drawMenu(s, w)
         "return vise.input.just_pressed(keys[name])",
         "local down = vise.input.just_pressed(keys[name])\n        if down then hotkey = true end\n        return down",
     )?;
+    edit(
+        &mut s,
+        "    if back and not s.large and not s.leaving then close(); return end",
+        r#"    if back and not s.large and not s.leaving then
+        local play = localInput(s)
+        if play then play("back") end
+        close()
+        return
+    end"#,
+    )?;
+    // Keep the original if/elseif priority. Compare the actual row and
+    // mode after the launcher handles a key, including its end stops.
+    edit(
+        &mut s,
+        "    if s.attached and s.showing then",
+        r#"    local play, at, picking
+    if s.attached and not s.showing then
+        local closed
+        closed, play = remoteInput(s, pressed, hotkey)
+        if closed then return end
+        at, picking = s.picking or selected, s.picking
+    end
+    if s.attached and s.showing then"#,
+    )?;
+    edit(
+        &mut s,
+        "    s.elapsed += dt",
+        r#"    if play then
+        if picking and not s.picking then play(if pressed.accept then "select" else "back")
+        elseif s.showing or (not picking and s.picking) then play("select")
+        elseif at ~= (s.picking or selected) then play("move") end
+    end
+    s.elapsed += dt"#,
+    )?;
     // While the provider is on screen all of its physical commands take
     // precedence. The sole remote command is Back to the FruitBridge menu.
     edit(
         &mut s,
         "        end\n    elseif s.attached and s.picking then",
         r#"        else remoteInput(s, pressed, hotkey) end
-    elseif s.attached and remoteInput(s, pressed, hotkey) then return
     elseif s.attached and s.picking then"#,
     )?;
     edit(
