@@ -2,12 +2,14 @@
 -- The actual phone module receives probes and gestures through its listener.
 local function exercise(scenario)
     local listeners, text, held = {}, {}, {}
-    local tick, ack, pressed
+    local tick, ack, pressed, physicalAction
+    local confirmed, moved = {}, {}
     local balance, transfers, target = 150000, 0, 35
     local db = { rt_garage_17 = "empty:empty:0:0" }
     local function yes() return true end
     local function noop() end
     local function call(name, _signature, _entity, value, id)
+        if name == "0xE224B6D0A7FBE8EF" then return value == physicalAction end
         if name == "0x6471F11FF69D8A77" or name == "PLAYER::PLAYER_PED_ID" then return "player" end
         if name == "0xC9C4698B309482AE" or name == "0x6DEF2C9A2589560C" then return 44 end
         if name == "0x562E4C2A72A20A2F" then return "phone" end
@@ -36,7 +38,12 @@ local function exercise(scenario)
         input = { just_pressed=just, pad_just_pressed=just, is_key_down=down, pad_is_down=down },
         events = {
             on=function(k,f) listeners[k] = f end,
-            emit=function(k,v) if k == "ifruit:page_v1" then ack = v end end,
+            emit=function(k,v)
+                if k ~= "ifruit:page_v1" then return end
+                if v.action_seq then table.insert(confirmed,v.action_seq)
+                elseif v.scroll_seq then table.insert(moved,v.scroll_seq)
+                else ack = v end
+            end,
         },
         gameui = { phone = {
             app_add=function() return 100 end,
@@ -126,6 +133,7 @@ local function exercise(scenario)
     end
     local function send(k,x,y) sync() queue(k,x,y) frame() end
     local function tap(x,y) send("tap",x,y) end
+    local function filterY(i) return if scaled then 155+83*(i-1) else 156+92*(i-1) end
     probe()
     assert(not ack)
     frame(10)
@@ -151,20 +159,25 @@ local function exercise(scenario)
         return
     end
     tap(308,251) tap(115,430) title("Catalog") -- gaps
+    assert(#confirmed == 0 and #moved == 0, "gap sounded")
     sync()
+    assert(ack.action_receipts, "menu must confirm hits")
     assert(ack.swipe_pages and ack.swipe_values and ack.swipe_rows, "missing catalog gestures")
     local first = ack
     queue("adjust_left",440,360)
+    local pageTurn = seq
     queue("tap",440,360)
     frame(4)
     title("Catalog") expect(40,363,"Comet S2")
     sync()
     assert(first.revision ~= ack.revision)
+    assert(#confirmed == 1 and confirmed[1] == pageTurn, "one click for the accepted page")
     queue("tab_right",nil,nil,first)
     frame()
     expect(40,363,"Comet S2")
     send("tab_left") expect(40,363,"Banshee")
     send("tab_left") expect(40,363,"Banshee")
+    assert(#confirmed == 2 and confirmed[2] == seq-1, "stale or clamped page clicked")
     send("tab_right") expect(40,363,"Comet S2")
     send("adjust_right",202,350) expect(40,363,"Banshee")
     send("adjust_right",100,161) expect(45,148,"<  Sports  >")
@@ -172,10 +185,50 @@ local function exercise(scenario)
     tap(500,166) title("Filters")
     sync()
     assert(not ack.swipe_pages and ack.swipe_values)
-    send("adjust_right",350,169) expect(569,156,"Sports")
-    send("adjust_left",335,601) title("Filters") expect(569,156,"Sports")
-    send("adjust_left",335,721) expect(569,156,"Sports")
-    send("adjust_left",335,166) expect(569,156,"All")
+    send("adjust_right",350,169) expect(569,filterY(1),"Sports")
+    send("adjust_left",335,601) title("Filters") expect(569,filterY(1),"Sports")
+    send("adjust_left",335,721) expect(569,filterY(1),"Sports")
+    send("adjust_left",335,166) expect(569,filterY(1),"All")
+    if scaled then
+        expect(569,filterY(10),"100%")
+        tap(289,filterY(10)-26) -- gap above the price setting
+        assert(not db.rt_price_percent)
+        local before = #confirmed
+        send("adjust_right",289,filterY(10))
+        expect(569,filterY(10),"110%")
+        sync()
+        local quote = ack
+        queue("adjust_right",289,filterY(10)) frame(2)
+        expect(569,filterY(10),"120%")
+        assert(ack.challenge == quote.challenge and ack.revision ~= quote.revision, "same-row price change kept an old route")
+        queue("tap",289,filterY(10),quote) frame()
+        assert(db.rt_price_percent == 120 and #confirmed == before+2)
+        send("adjust_left",289,filterY(10))
+        send("adjust_left",289,filterY(10))
+        assert(db.rt_price_percent == 100 and transfers == 0)
+        -- An already held PlayStation face button and an action edge
+        -- sampled before masking must take priority over a queued tap.
+        sync() queue("tap",289,filterY(10))
+        held.CROSS = true
+        frame()
+        assert(not ack.open and db.rt_price_percent == 110)
+        probe()
+        assert(not ack.open, "held alias let the phone take over")
+        held.CROSS = nil
+        frame()
+        sync() queue("tap",289,filterY(10))
+        physicalAction = 0x911CB09E
+        frame()
+        physicalAction = nil
+        assert(not ack.open and #confirmed == before+4 and db.rt_price_percent == 110)
+        send("adjust_left",289,filterY(10))
+        sync() queue("scroll",nil,nil,nil,-1) frame()
+        sync() queue("scroll",nil,nil,nil,1) frame()
+        send("accept")
+        assert(db.rt_price_percent == 110, "scroll could not reach Prices")
+        send("adjust_left",289,filterY(10))
+        assert(#moved == 2)
+    end
     send("back") title("Catalog")
     tap(470,702) title("Details") expect(45,443,"Gauntlet Hellfire")
     tap(169,770) title("Catalog")
@@ -184,8 +237,10 @@ local function exercise(scenario)
     -- A row move invalidates Select even within the same six-card page.
     sync()
     queue("scroll",nil,nil,nil,1)
+    local scrollSeq, priorMoves = seq, #moved
     queue("accept")
     frame(4) title("Catalog")
+    assert(#moved==priorMoves+1 and moved[#moved]==scrollSeq, "expected a single scroll confirmation")
     sync()
     queue("scroll",nil,nil,nil,2)
     frame(6)
@@ -196,14 +251,14 @@ local function exercise(scenario)
     tap(177,687)
     send("back")
     tap(500,166) title("Filters")
-    tap(133,435) expect(569,432,"Yes")
-    tap(101,802) title("Catalog") expect(40,363,"Comet S2")
+    tap(133,filterY(4)) expect(569,filterY(4),"Yes")
+    tap(101,filterY(8)) title("Catalog") expect(40,363,"Comet S2")
     assert(not text["327:363"])
     sync()
     assert(not ack.swipe_pages)
     send("adjust_left",430,310) title("Catalog") expect(40,363,"Comet S2")
-    tap(500,166) tap(350,701) expect(569,432,"No")
-    tap(180,650) title("Search")
+    tap(500,166) tap(350,filterY(7)) expect(569,filterY(4),"No")
+    tap(180,filterY(6)) title("Search")
     expect(38,788,"X  +     B  Delete     A  OK")
     tap(193,321) tap(463,397) tap(322,393)
     key(if sharedKeys then "X" else 0xDB) expect(33,177,"COMM")
@@ -221,16 +276,16 @@ local function exercise(scenario)
     tap(177,810) send("back") expect(33,177,"COM")
     sync() queue("tap",193,321) key(69) expect(33,177,"COME")
     -- Fold7 replay at (260,763) in a 512 by 1024 frame landed on OK.
-    tap(width * 260/512,1080 * 763/1024) title("Filters") expect(569,616,"COME")
+    tap(width * 260/512,1080 * 763/1024) title("Filters") expect(569,filterY(6),"COME")
     -- Change language without reopening the app. The old OK position now
     -- falls in a gap, and the translated legend ends farther to the right.
-    tap(153,908) tap(180,650)
+    tap(153,filterY(9)) tap(180,filterY(6))
     expect(38,788,"X  +     B  Cancella     A  OK")
     tap(274,805) expect(33,177,"COME")
-    tap(348,805) expect(569,616,"COME")
-    tap(153,908) title("Filters")
-    tap(123,818) title("Catalog") expect(40,363,"Comet S2")
-    tap(533,156) tap(178,727) tap(121,812)
+    tap(348,805) expect(569,filterY(6),"COME")
+    tap(153,filterY(9)) title("Filters")
+    tap(123,filterY(8)) title("Catalog") expect(40,363,"Comet S2")
+    tap(533,156) tap(178,filterY(7)) tap(121,filterY(8))
     tap(125,154) expect(45,148,"<  Sports  >")
     tap(50,150) expect(45,148,"<  All  >")
     tap(251,154) expect(45,148,"<  Sports  >")
@@ -274,6 +329,7 @@ local function exercise(scenario)
     title("Details") expect(45,443,"Cavalcade XL")
     send("back") send("back")
     assert(not ack.open and target == 35 and transfers == 1)
+    assert(confirmed[#confirmed]==seq, "Back was not confirmed before close")
 end
 for _, scenario in {"missing", "restore", "attached", "underlay", "last"} do exercise(scenario) end
 print("Palmshift grid, search, payment gates, input priority, handoff and fallback passed")

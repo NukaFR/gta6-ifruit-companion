@@ -727,6 +727,10 @@ mod tests {
                 let mut exercise = harness
                     .replace("-- INSERT SDK", MODULE)
                     .replace("-- INSERT SCRIPT", adapted);
+                if id == "palmshift" {
+                    let scaled = original.contains("local basePrices,pricePercent=");
+                    exercise = format!("local scaled = {scaled}\n{exercise}");
+                }
                 if id == "vise-trailer" {
                     let begin = adapted.find("do\n    local ok, handset = pcall").unwrap();
                     let end = adapted.find("local function app_step(dt: number)").unwrap();
@@ -773,7 +777,12 @@ mod tests {
                 .replace("-- INSERT SDK", MODULE)
                 .replace("-- INSERT SCRIPT", palm);
             let file = stage.join("together.luau");
-            fs::write(&file, format!("local sharedKeys = true\n{exercise}")).unwrap();
+            let scaled = palm.contains("local basePrices,pricePercent=");
+            fs::write(
+                &file,
+                format!("local scaled, sharedKeys = {scaled}, true\n{exercise}"),
+            )
+            .unwrap();
             assert!(
                 std::process::Command::new(luau)
                     .arg(file)

@@ -3,11 +3,8 @@
 use super::edit;
 use sha2::{Digest, Sha256};
 
-pub(super) fn supported(path: &str, source: &str) -> bool {
-    path == "palmshift_rt.luau"
-        && format!("{:x}", Sha256::digest(source.as_bytes()))
-            == "131ffacdfef7c6e1f0fd6b822c1b047d7e6f5ca599c7ac286f344d6a682f3c71"
-}
+const BETA: &str = "131ffacdfef7c6e1f0fd6b822c1b047d7e6f5ca599c7ac286f344d6a682f3c71";
+const PENGVIN: &str = "3db2b18a39b1e0ddd3e914e715e589933770c373d73918ac88e8af47d4639dd2";
 
 // VISE permanently watches any key passed to just_pressed. ViceHustling
 // interprets even a read of VK_OEM_4 ('[') as a request to block controls.
@@ -15,22 +12,28 @@ pub(super) fn supported(path: &str, source: &str) -> bool {
 pub(super) fn shared_keyboard(mut s: String) -> Option<String> {
     edit(
         &mut s,
-        "if vise.input.just_pressed(k) then return true end",
-        "if k and vise.input.just_pressed(k) then return true end",
+        "vise.input.just_pressed(k)",
+        "(k and vise.input.just_pressed(k))",
     )?;
     edit(&mut s, "press(0xDB,\"X\")", "press(nil,\"X\")")?;
     Some(s)
 }
 
 pub(super) fn adapt(path: &str, source: &str) -> Option<String> {
-    if !supported(path, source) {
+    if path != "palmshift_rt.luau" {
         return None;
     }
+    let scaled = match format!("{:x}", Sha256::digest(source.as_bytes())).as_str() {
+        BETA => false,
+        PENGVIN => true,
+        _ => return None,
+    };
     let mut s = source.to_owned();
     edit(
         &mut s,
         "local function clean()",
-        r#"local gestures = {}
+        r#"local gestures = {action_receipts=true}
+local filterCount = 9
 local okPhone, inputPhone, boxes = pcall(function()
     local sdk = require("ifruit_phone")
     return sdk.bind("palmshift_rt", gestures), sdk.layout()
@@ -73,7 +76,7 @@ local function hit(x,y,kind)
     if kind=="adjust_left" or kind=="adjust_right" then
         if mode=="grid" and index==-1 and (role=="left" or role=="right") then
             return "adjust",-1
-        elseif mode=="filters" and role=="accept" and index and index<=5 then
+        elseif mode=="filters" and role=="accept" and index and (index<=5 or index>=9) then
             return "adjust",index
         end
         return nil
@@ -110,15 +113,21 @@ local function remote(blocked)
 end
 local function input()"#,
     )?;
+    // Keep the original physical sampling order, then dispatch through
+    // the same menu handler. Its many early returns all reach one receipt.
+    let start = s.find("local function input()")?;
+    let body = s.find("    if registration and registration.sent then return end")?;
+    let sample = s.get(start..body)?.to_owned();
+    s.replace_range(
+        start..body,
+        "local function applyInput(back,yes,dx,dy,shortcut,key,index)\n",
+    );
     // Fold direct taps into the local selection just before the original
     // handler runs. Keep typing, disabled rows, registration and Back intact.
     edit(
         &mut s,
         "    if registration and registration.sent then return end",
-        r#"    local shortcut = if mode=="search" then press(0xDB,"X")
-        elseif mode=="registered" or mode=="fleet" or mode=="grid" or mode=="details" then press(88,"X") else false
-    local key,index=remote(not not (back or yes or dx~=0 or dy~=0 or shortcut))
-    if key then
+        r#"    if key then
         if key=="scroll" then
             if mode=="grid" and #list>0 then
                 local column=(pos-1)%2
@@ -127,7 +136,7 @@ local function input()"#,
                 pos=math.min(#list,math.clamp(line+index,0,final)*2+column+1)
                 focus=0
             elseif mode=="filters" then
-                row=math.clamp(row+index,1,9)
+                row=math.clamp(row+index,1,filterCount)
             end
             if layout~=pageKey() then inputPhone.scrolled() end
             return
@@ -179,7 +188,36 @@ local function input()"#,
     let input = input
         .replace("press(88,\"X\")", "shortcut")
         .replace("press(0xDB,\"X\")", "shortcut");
-    s.replace_range(start..end, &input);
+    let dispatch = r#"    local shortcut = if mode=="search" then press(0xDB,"X")
+        elseif mode=="registered" or mode=="fleet" or mode=="grid" or mode=="details" then press(88,"X") else false
+    local key,index,_,confirm=remote(not not (back or yes or dx~=0 or dy~=0 or shortcut))
+    -- Closing the catalog releases the display inside stop().
+    if confirm and key=="back" and mode=="grid" then confirm() confirm=nil end
+    applyInput(back,yes,dx,dy,shortcut,key,index)
+    if confirm and layout~=pageKey() then confirm() end
+end
+
+"#;
+    s.replace_range(start..end, &format!("{input}{sample}{dispatch}"));
+    if scaled {
+        // The price row and quote can change while the highlighted row,
+        // account and catalog size all remain unchanged.
+        edit(&mut s, "local filterCount = 9", "local filterCount = 10")?;
+        edit(
+            &mut s,
+            "mode, origin, row, pos, focus, car, slot, cash, query,",
+            "mode, origin, row, pos, focus, car, slot, cash, query, pricePercent,",
+        )?;
+        // The newer app samples face-button aliases and game bindings
+        // before masking controls. Reuse that snapshot, including holds.
+        edit(
+            &mut s,
+            r#"    for _,pad in {"A","B","X","DPAD_LEFT","DPAD_RIGHT","DPAD_UP","DPAD_DOWN"} do
+        if i.pad_is_down(pad) then blocked=true break end"#,
+            r#"    for pad,held in padHeld do
+        if held or padEdges[pad] then blocked=true break end"#,
+        )?;
+    }
     // The footer is one left-aligned string. Measure the exact translated
     // prefixes in the same font as text(), leaving both spacers unassigned.
     edit(
