@@ -265,6 +265,55 @@ impl Bridge {
         }
     }
 
+    // The route switch clears the menu. Snapshot the originating socket
+    // with its cue first, then deliver after rechecking focus and visibility.
+    #[cfg(unix)]
+    pub(crate) fn provider_feedback(
+        &self,
+        previous: crate::mirror::Route,
+        next: crate::mirror::Route,
+        predecessor: Option<u64>,
+        now: Instant,
+    ) -> Option<(Cue, Option<u64>)> {
+        use crate::mirror::{DIRECT, Route};
+        let id = match (previous, next) {
+            (Route::Provider(id), Route::Provider(new)) if predecessor == Some(id) && new != id => {
+                id
+            }
+            (Route::Provider(id), Route::Native | Route::Protected) if predecessor == Some(id) => {
+                id
+            }
+            (
+                Route::Direct {
+                    app: a,
+                    screen: x,
+                    stamp: first,
+                    ..
+                },
+                Route::Direct {
+                    app: b,
+                    screen: y,
+                    stamp: second,
+                    ..
+                },
+            ) if a == b
+                && x == y
+                && first != second
+                && previous.landscape() == next.landscape() =>
+            {
+                DIRECT | first
+            }
+            _ => return None,
+        };
+        let menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
+        let cue = menu.provider_cue(id, now)?;
+        // A provider closing its own surface confirms Back only.
+        if matches!(next, Route::Native | Route::Protected) && cue != Cue::Back {
+            return None;
+        }
+        Some((cue, menu.feedback_socket()))
+    }
+
     #[cfg(unix)]
     pub(crate) fn confirm_menu(
         &self,
@@ -284,7 +333,7 @@ impl Bridge {
         self.phone_sound_to(cue, None);
     }
 
-    fn phone_sound_to(&self, cue: Cue, touch_socket: Option<u64>) {
+    pub(crate) fn phone_sound_to(&self, cue: Cue, touch_socket: Option<u64>) {
         if self.window_focused.load(Ordering::Relaxed)
             && !self.stopping.load(Ordering::Relaxed)
             && (!cue.live_only()

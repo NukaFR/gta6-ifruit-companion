@@ -1325,46 +1325,13 @@ impl NativeMod for Companion {
         let changed = *previous != route;
         let mut feedback = None;
         if changed && !disconnect && watching {
-            // A new generation of the same private or registered page
-            // confirms that the app processed the most recent gesture.
-            let prior = match (*previous, route) {
-                (
-                    mirror::Route::Provider(id),
-                    mirror::Route::Provider(_) | mirror::Route::Protected | mirror::Route::Native,
-                ) => predecessor.filter(|&old| old == id),
-                (
-                    mirror::Route::Direct {
-                        app: a,
-                        screen: x,
-                        stamp: first,
-                        ..
-                    },
-                    mirror::Route::Direct {
-                        app: b,
-                        screen: y,
-                        stamp: next,
-                        ..
-                    },
-                ) if a == b && x == y && first != next => Some(mirror::DIRECT | first),
-                _ => None,
+            let now = Instant::now();
+            feedback = if matches!(*previous, mirror::Route::Editor { .. }) {
+                self.bridge.editor_cue(route, now).map(|cue| (cue, None))
+            } else {
+                self.bridge
+                    .provider_feedback(*previous, route, predecessor, now)
             };
-            if matches!(*previous, mirror::Route::Editor { .. }) {
-                feedback = self.bridge.editor_cue(route, Instant::now());
-            }
-            if let Some(id) = prior {
-                feedback = self
-                    .bridge
-                    .handset
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .provider_cue(id, Instant::now());
-                // A provider closing its own surface confirms Back only.
-                if matches!(route, mirror::Route::Native | mirror::Route::Protected)
-                    && feedback != Some(cues::Cue::Back)
-                {
-                    feedback = None;
-                }
-            }
         }
 
         let mut left_list = false;
@@ -1452,8 +1419,8 @@ impl NativeMod for Companion {
             .interactive
             .store(touch_active, Ordering::Relaxed);
         phone_touch::set_active(touch_active && !app && watching && focused);
-        if let Some(cue) = feedback {
-            self.bridge.phone_sound(cue);
+        if let Some((cue, socket)) = feedback {
+            self.bridge.phone_sound_to(cue, socket);
         }
         let mut call_cue = None;
         self.audio.drain(|cue| {

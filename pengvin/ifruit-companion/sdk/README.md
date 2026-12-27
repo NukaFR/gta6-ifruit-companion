@@ -19,6 +19,10 @@ static PHONE: Provider = Provider::new();
 3. Handle `Action::Tap(x, y)` against the visible, enabled controls from that exact paint. Both axes are normalized from 0 to 1. Use your app’s usual handlers for directions, tab changes, Back and Select. Recheck inventory and prices before applying an action. Require explicit confirmation for purchases and actions that change the world.
 4. Call `PHONE.close()` on every exit or interruption. Never pass unhandled input to the title. The receiver stops accepting stale frames after 400 ms. Competing providers or a competing phone surface suspend control.
 
+For precise feedback, use `PHONE.poll_with_hits(revision, blocked, |x, y| ...)` in step 2. Look up the enabled control on the current page and return `Some(TapTarget::Back)` for a Back button, `Some(TapTarget::Move)` for a paging arrow, `Some(TapTarget::Select)` for a selection, or `None` for a miss. Save the hit for step 3. Apply it only if the poll returns a tap and the page still matches. The callback runs locally once per tap. A miss consumes the gesture. Older receivers still deliver the action with their original feedback.
+
+On Android, the touch indicator appears immediately. With a live WebSocket connection, the handset waits for the same provider to advance its page before giving the user a tactile tick. Only the handset that sent the gesture vibrates. Keep the current revision for a miss, disabled row or unchanged selection. The companion checks the next revision for up to 250 ms after input. It cannot tell whether an unrelated layout change came from a background update.
+
 A new revision cancels the old gesture and all pending presses. A vertical swipe delivers one `Action::Scroll(rows)` on lift, up to five rows in either direction. Positive counts move down the list. Apply only navigation and redraw once. A sideways swipe sends Left or Right. The 0.6.0 client sends the route with each event. Unscoped requests cannot control these pages.
 
 ## Standby previews

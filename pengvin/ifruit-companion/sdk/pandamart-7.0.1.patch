@@ -848,7 +848,7 @@ index 7fb4785..0848b4d 100644
      #[test]
      fn layout_editor_is_an_explicit_non_purchase_action_on_the_owned_page() {
          let mut buttons = Vec::new();
-@@ -1040,9 +1305,184 @@ mod navigation_tests {
+@@ -1040,9 +1305,179 @@ mod navigation_tests {
      }
  }
 
@@ -880,7 +880,7 @@ index 7fb4785..0848b4d 100644
 +        use crate::ifruit::Action;
 +        use screen::Hit;
 +        let busy = busy || !Self::available();
-+        let (number, action) = crate::ifruit::poll(busy)?;
++        let (number, action, target) = crate::ifruit::poll(busy)?;
 +        if busy { return None; }
 +        let (action, steps) = match action {
 +            Action::Scroll(n) if (1..=5).contains(&n.unsigned_abs()) =>
@@ -893,12 +893,7 @@ index 7fb4785..0848b4d 100644
 +            Action::TabRight => (Hit::Right, NEXT_PAGE),
 +            other => {
 +                let hit = match other {
-+                    Action::Tap(x, y) => {
-+                        let h = screen::phone_hit(number, x, y)?;
-+                        // Only an explicit Select may submit a transaction.
-+                        if h == Hit::Accept { return None; }
-+                        h
-+                    }
++                    Action::Tap(_, _) => target?,
 +                    Action::Up => Hit::Up,
 +                    Action::Down => Hit::Down,
 +                    Action::Left => Hit::Left,
@@ -1034,7 +1029,7 @@ index 7fb4785..0848b4d 100644
      // A second A within this of the last is taken as the pad's chatter, not
      // a press: the owner's first play, 2026-12-12, had three asks for one
      // lounge table 50 and 44 ms apart from a real controller (a person
-@@ -1050,7 +1490,8 @@ pub(super) fn input(held: u32) -> bool {
+@@ -1050,7 +1485,8 @@ pub(super) fn input(held: u32) -> bool {
      const CONFIRM_GAP: Duration = Duration::from_millis(250);
      static LAST_CONFIRM: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
      let now = Instant::now();
@@ -1044,7 +1039,7 @@ index 7fb4785..0848b4d 100644
          let mut act = a.pressed(held);
          if act & CONFIRM != 0 {
              let mut last = LAST_CONFIRM.lock().unwrap_or_else(|e| e.into_inner());
-@@ -1061,10 +1502,39 @@ pub(super) fn input(held: u32) -> bool {
+@@ -1061,10 +1497,39 @@ pub(super) fn input(held: u32) -> bool {
                  *last = Some(now);
              }
          }
@@ -1087,7 +1082,7 @@ index 7fb4785..0848b4d 100644
          redraw();
      } else if with(|a| a.notice.as_ref().is_some_and(|(_, at)| at.elapsed() > NOTICE_FOR)) {
          with(|a| a.notice = None);
-@@ -1092,18 +1562,30 @@ fn moved(at: usize, n: usize, act: u32) -> usize {
+@@ -1092,18 +1557,30 @@ fn moved(at: usize, n: usize, act: u32) -> usize {
      }
  }
 
@@ -1122,7 +1117,7 @@ index 7fb4785..0848b4d 100644
          if !a.open || shop::vise_blocked() || lotpage::act(a, act) { return; }
          let at_text;
          match a.level {
-@@ -1120,13 +1602,25 @@ fn act_on(act: u32) {
+@@ -1120,13 +1597,25 @@ fn act_on(act: u32) {
                  let shown = on_tab(&groups, a.tab);
                  // (The price switch and the text list: on the Vehicles tab only.)
                  let extra = if a.tab == 0 { 2 } else { 0 };
@@ -1149,7 +1144,7 @@ index 7fb4785..0848b4d 100644
                      PANEL.store(true, std::sync::atomic::Ordering::Release);
                      close_now = true;
                  } else if act & CONFIRM != 0 && a.home_at < shown.len() {
-@@ -1145,6 +1639,8 @@ fn act_on(act: u32) {
+@@ -1145,6 +1634,8 @@ fn act_on(act: u32) {
                      return;
                  };
                  // Row 0 sorts; the items follow.
@@ -1158,7 +1153,7 @@ index 7fb4785..0848b4d 100644
                  let n = g.items.len() + 1;
                  a.list_at = a.list_at.min(n - 1);
                  if act & moves != 0 {
-@@ -1160,9 +1656,16 @@ fn act_on(act: u32) {
+@@ -1160,9 +1651,16 @@ fn act_on(act: u32) {
                  } else if act & BACK != 0 {
                      a.level = Level::Home;
                  }
@@ -1175,7 +1170,7 @@ index 7fb4785..0848b4d 100644
                  let act = if a.item == shop::PANDAMART {
                      let next = a.review_acquisition(act, acquisition_price());
                      if next == 0 { return; }
-@@ -1171,10 +1674,14 @@ fn act_on(act: u32) {
+@@ -1171,10 +1669,14 @@ fn act_on(act: u32) {
                      act
                  };
                  // The cursor moves over the buttons only.
@@ -1191,7 +1186,7 @@ index 7fb4785..0848b4d 100644
                  if act & (UP | DOWN) != 0 && !live.is_empty() {
                      a.item_at = moved(a.item_at, live.len(), act & (UP | DOWN));
                  } else if act & CONFIRM != 0 && live.get(a.item_at).is_some_and(|x| x.target == Target::Furniture) {
-@@ -1182,7 +1689,7 @@ fn act_on(act: u32) {
+@@ -1182,7 +1684,7 @@ fn act_on(act: u32) {
                          shop::furniture::request(a.item);
                          close_now = true;
                      }
@@ -1200,7 +1195,7 @@ index 7fb4785..0848b4d 100644
                      // A link only opens the other listing, even if it has no child buttons.
                      let to = live[a.item_at].key;
                      a.came_from.push((a.item, a.item_at));
-@@ -1279,8 +1786,7 @@ fn redraw() {
+@@ -1279,8 +1781,7 @@ fn redraw() {
          }
          return;
      }
@@ -1210,7 +1205,7 @@ index 7fb4785..0848b4d 100644
      let details = shop::details();
      let cash = shop::money_now().map(|m| money(m.max(0) as u64));
      let page = with(|a| {
-@@ -1338,10 +1844,11 @@ fn redraw() {
+@@ -1338,10 +1839,11 @@ fn redraw() {
                          rows.push(Row { detail: Some(tr(line)), ..Row::of(RowKind::Note, None, "") });
                      }
                  }
@@ -1224,7 +1219,7 @@ index 7fb4785..0848b4d 100644
                          ..Row::item(None, tr("Price"))
                      });
                      rows.push(Row { detail: Some(tr("Every listing on one plain page")), more: true, ..Row::item(None, tr("The full list")) });
-@@ -1359,6 +1866,9 @@ fn redraw() {
+@@ -1359,6 +1861,9 @@ fn redraw() {
                      })),
                      footer: Some(tr(FOOT)),
                      chosen: Some(chosen.min(rows.len() - 1)),
@@ -1234,7 +1229,7 @@ index 7fb4785..0848b4d 100644
                      rows,
                      notice,
                      notice_refused,
-@@ -1371,6 +1881,7 @@ fn redraw() {
+@@ -1371,6 +1876,7 @@ fn redraw() {
              }
              Level::List => {
                  let g = groups.get(a.group)?;
@@ -1242,7 +1237,7 @@ index 7fb4785..0848b4d 100644
                  let mut rows = vec![Row { value: Some(if a.by_price { tr("By price") } else { tr("A to Z") }), ..Row::item(None, tr("Sort")) }];
                  rows.extend(g.items.iter().map(|(key, name)| {
                      let live = shop::live(*key);
-@@ -1394,7 +1905,14 @@ fn redraw() {
+@@ -1394,7 +1900,14 @@ fn redraw() {
                      tr_args("{0} of {1}", &[at.as_str(), of.as_str()])
                  });
                  let kicker = Some(tr_n("1 listing", "{0} listings", n as u64, &[]));
@@ -1258,7 +1253,7 @@ index 7fb4785..0848b4d 100644
              }
              Level::Item => {
                  let name = groups.iter().flat_map(|g| &g.items).find(|i| i.0 == a.item).map_or_else(|| title_of(a.item), |i| i.1.clone());
-@@ -1424,6 +1942,7 @@ fn redraw() {
+@@ -1424,6 +1937,7 @@ fn redraw() {
                  }
                  let price = price_text(a.item);
                  let mut all = actions(a.item);
@@ -1266,7 +1261,7 @@ index 7fb4785..0848b4d 100644
                  if a.item == shop::PANDAMART && let Some(quote) = a.acquisition {
                      if acquisition_price() == Some(quote)
                          && let Some(button) = all.iter_mut().find(|x| x.key == shop::PANDAMART && x.enabled)
-@@ -1509,6 +2028,9 @@ fn redraw() {
+@@ -1509,6 +2023,9 @@ fn redraw() {
                      .or_else(|| Some(tr("Back")));
                  Page {
                      title: tr(&name),
@@ -1276,7 +1271,7 @@ index 7fb4785..0848b4d 100644
                      back: true,
                      back_to,
                      kicker,
-@@ -1545,6 +2067,10 @@ fn publish(page: Page) {
+@@ -1545,6 +2062,10 @@ fn publish(page: Page) {
              a.open && a.pandakea.is_some() == page.showroom.is_some()
          };
          if matches && !shop::vise_blocked() {
@@ -1563,7 +1558,7 @@ new file mode 100644
 index 0000000..338be17
 --- /dev/null
 +++ b/port/crates/phonemod-hle/src/ifruit.rs
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,38 @@
 +//! Optional iFruit phone adapter. Remote input stays inside the active menu.
 +#[path = "ifruit_phone.rs"]
 +mod phone;
@@ -1582,11 +1577,25 @@ index 0000000..338be17
 +    }
 +}
 +
-+pub(crate) fn poll(held: bool) -> Option<(u64, Action)> {
++pub(crate) fn poll(held: bool) -> Option<(u64, Action, Option<phonescreen::Hit>)> {
 +    let number = phonescreen::number();
 +    let blocked = held || !crate::settings::remote_visible();
-+    let action = PROVIDER.poll(number, blocked)?;
-+    (!blocked && number == phonescreen::number()).then_some((number, action))
++    let mut target = None;
++    let action = PROVIDER.poll_with_hits(number, blocked, |x, y| {
++        use phone::TapTarget;
++        use phonescreen::Hit;
++        let hit = phonescreen::phone_hit(number, x, y)?;
++        let role = match hit {
++            // Only an explicit Select may submit a transaction.
++            Hit::Accept => return None,
++            Hit::Back => TapTarget::Back,
++            Hit::Left | Hit::Right | Hit::Up | Hit::Down => TapTarget::Move,
++            Hit::Tab(_) | Hit::Row(_) => TapTarget::Select,
++        };
++        target = Some(hit);
++        Some(role)
++    })?;
++    (!blocked && number == phonescreen::number()).then_some((number, action, target))
 +}
 diff --git a/port/crates/phonemod-hle/src/lib.rs b/port/crates/phonemod-hle/src/lib.rs
 index 6b17390..0267c91 100644

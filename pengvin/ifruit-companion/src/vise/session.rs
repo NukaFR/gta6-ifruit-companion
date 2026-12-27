@@ -132,6 +132,9 @@ pub(crate) struct Session {
     feedback: Option<Cue>,
     feedback_socket: Option<u64>,
     feedback_is_tap: bool,
+    // Unlike the per-page action sequence, tickets survive page resets.
+    hit_ticket: u64,
+    awaiting_hit: bool,
     scroll_pending: bool,
 }
 impl Session {
@@ -165,7 +168,14 @@ impl Session {
         self.scroll_pending = false;
         self.clear_pending();
     }
+    fn discard_hit(&mut self) {
+        if self.awaiting_hit {
+            self.awaiting_hit = false;
+            self.feedback = None;
+        }
+    }
     fn clear_pending(&mut self) {
+        self.discard_hit();
         self.queue.clear();
         self.finger = None;
     }
@@ -204,9 +214,11 @@ impl Session {
         self.owner.is_some()
     }
     pub(crate) fn confirms_touch(&self) -> bool {
-        self.owner
-            .as_ref()
-            .is_some_and(|p| p.action_receipts && !p.back_only)
+        self.provider.is_some()
+            || self
+                .owner
+                .as_ref()
+                .is_some_and(|p| p.action_receipts && !p.back_only)
     }
     pub(crate) fn feedback_socket(&self) -> Option<u64> {
         self.feedback_socket
@@ -329,7 +341,7 @@ impl Session {
         self.recent_cue(now)
     }
     pub(crate) fn provider_cue(&self, generation: u64, now: Instant) -> Option<Cue> {
-        if self.provider?.0 != generation {
+        if self.awaiting_hit || self.provider?.0 != generation {
             return None;
         }
         self.recent_cue(now)
@@ -752,10 +764,42 @@ impl Session {
         self.deadline = provider.map(|_| now + TIMEOUT);
     }
 
+    // Command 5 reserves bits 40..62 for a one-shot ticket. Until the
+    // provider identifies its target even a new page cannot confirm a tap.
+    pub(crate) fn poll_with_hits(&mut self, generation: u64, blocked: bool, now: Instant) -> u64 {
+        let action = self.poll_provider(generation, blocked, now);
+        if action & 255 != 1 {
+            return action;
+        }
+        self.hit_ticket = self.hit_ticket % 0x7f_ffff + 1;
+        self.awaiting_hit = true;
+        action | (self.hit_ticket << 40)
+    }
+
+    pub(crate) fn resolve_hit(
+        &mut self,
+        generation: u64,
+        ticket: u64,
+        cue: Option<Cue>,
+        now: Instant,
+    ) -> bool {
+        if !self.awaiting_hit
+            || ticket != self.hit_ticket
+            || self.provider.is_none_or(|(id, _)| id != generation)
+        {
+            return false;
+        }
+        self.awaiting_hit = false;
+        let valid = self.recent_cue(now) == Some(Cue::Select);
+        self.feedback = if valid { cue } else { None };
+        valid
+    }
+
     pub(crate) fn poll_provider(&mut self, generation: u64, blocked: bool, now: Instant) -> u64 {
         if self.provider.is_none_or(|(id, _)| id != generation) {
             return 0;
         }
+        self.discard_hit();
         if self.expired(now) {
             self.cancel();
             return 0;

@@ -18,6 +18,15 @@ pub enum Action {
     TabRight,
 }
 
+/// What the app actually drew at the tap position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum TapTarget {
+    Select,
+    Back,
+    Move,
+}
+
 type Exchange = unsafe extern "C" fn(usize, u64, *const u8, usize, u32) -> u64;
 
 /// Keep one non-moving instance per app or mutually exclusive group of apps.
@@ -78,6 +87,46 @@ impl Provider {
             return None;
         }
         decode(self.send(revision, &[], if blocked { 3 } else { 2 }))
+    }
+
+    /// Hit-test a tap once, outside the receiver. A miss consumes the tap.
+    /// A hit still needs a changed page before the handset gives feedback.
+    #[allow(dead_code)]
+    pub fn poll_with_hits(
+        &'static self,
+        revision: u64,
+        blocked: bool,
+        hit: impl FnOnce(f32, f32) -> Option<TapTarget>,
+    ) -> Option<Action> {
+        if blocked || revision == 0 {
+            self.poll(revision, true);
+            return None;
+        }
+        // Command 5 sets bit 63 even when idle. Older receivers ignore it
+        // without consuming input, so only they need a legacy poll.
+        let wire = self.send(revision, &[], 5);
+        let action = if wire == 0 {
+            self.poll(revision, false)?
+        } else {
+            decode(wire & ((1 << 40) - 1))?
+        };
+        if let Action::Tap(x, y) = action {
+            let target = hit(x, y);
+            if wire != 0 {
+                let ticket = (wire >> 40) & 0x7f_ffff;
+                let command = match target {
+                    Some(TapTarget::Select) => 6,
+                    Some(TapTarget::Back) => 7,
+                    Some(TapTarget::Move) => 8,
+                    None => 9,
+                };
+                if ticket == 0 || self.send(ticket, &[], command) != 1 {
+                    return None;
+                }
+            }
+            target?;
+        }
+        Some(action)
     }
 
     fn send(&'static self, revision: u64, rgba: &[u8], command: u32) -> u64 {

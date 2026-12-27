@@ -186,12 +186,12 @@ impl Surface {
         (Route::Provider(self.generation), pixels)
     }
 
-    fn poll(
+    fn input(
         &mut self,
         bridge: &Bridge,
         id: usize,
         revision: u64,
-        blocked: bool,
+        command: u32,
         now: Instant,
     ) -> u64 {
         self.expire(now);
@@ -201,12 +201,26 @@ impl Surface {
         if o.id != id || !o.submitted || self.conflict_until.is_some() {
             return 0;
         }
-        let blocked = blocked || o.revision != revision || !bridge.menu_ready();
-        bridge
-            .handset
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .poll_provider(self.generation, blocked, now)
+        use crate::cues::Cue;
+        let ready = bridge.menu_ready();
+        let mut menu = bridge.handset.lock().unwrap_or_else(|e| e.into_inner());
+        let blocked = !ready || o.revision != revision;
+        match command {
+            2 | 3 => menu.poll_provider(self.generation, blocked || command == 3, now),
+            5 => menu.poll_with_hits(self.generation, blocked, now),
+            // For replies the revision slot carries the tap ticket.
+            6..=9 => {
+                let cue = match command {
+                    6 => Some(Cue::Select),
+                    7 => Some(Cue::Back),
+                    8 => Some(Cue::Move),
+                    _ => None,
+                };
+                let valid = menu.resolve_hit(self.generation, revision, cue.filter(|_| ready), now);
+                u64::from(valid && ready)
+            }
+            _ => 0,
+        }
     }
 }
 
@@ -252,8 +266,14 @@ pub unsafe extern "C" fn ifruit_phone_v1(
                 let data = unsafe { std::slice::from_raw_parts(pixels, len) };
                 surface.show(id, revision, data, bridge.has_viewer(), now);
             }
-            2 | 3 if revision != 0 => {
-                return surface.poll(&bridge, id, revision, command == 3, now);
+            2 | 3 | 5..=9 if revision != 0 && len == 0 => {
+                let value = surface.input(&bridge, id, revision, command, now);
+                // Distinguish a supported but idle poll from a legacy host.
+                return if command == 5 {
+                    value | (1 << 63)
+                } else {
+                    value
+                };
             }
             _ => (),
         }
@@ -414,6 +434,20 @@ mod tests {
     }
 
     #[test]
+    fn hit_testing_works_with_legacy_receivers() {
+        unsafe extern "C" fn old(_: usize, _: u64, _: *const u8, _: usize, command: u32) -> u64 {
+            u64::from(command == 2)
+        }
+        let p = Provider::receiver_for_test(old);
+        assert_eq!(
+            p.poll_with_hits(1, false, |_, _| Some(TapTarget::Back)),
+            Some(Action::Tap(0., 0.))
+        );
+        assert_eq!(p.poll_with_hits(1, false, |_, _| None), None);
+        assert_eq!(p.poll_with_hits(1, true, |_, _| panic!()), None);
+    }
+
+    #[test]
     fn sdk_round_trip_drops_stale_blocked_and_unfocused_commands() {
         use std::sync::atomic::Ordering;
         let config = serde_json::from_str(r#"{"token":"test","pin":"test"}"#).unwrap();
@@ -498,10 +532,78 @@ mod tests {
             .unwrap()
             .touch(Some((0.5, 0.9, false)), None);
         assert_eq!(p.poll(5, false), None);
-        show(6);
+        use crate::cues::Cue;
+        let tap = || {
+            for down in [true, false] {
+                b.handset
+                    .lock()
+                    .unwrap()
+                    .touch(Some((0.2, 0.6, down)), None);
+            }
+        };
+        let cue = || {
+            let id = b.surface.lock().unwrap().generation;
+            b.handset.lock().unwrap().provider_cue(id, Instant::now())
+        };
+        for (page, target, expected) in [
+            (6, Some(TapTarget::Back), Some(Cue::Back)),
+            (7, Some(TapTarget::Move), Some(Cue::Move)),
+            (8, Some(TapTarget::Select), Some(Cue::Select)),
+            (9, None, None),
+        ] {
+            show(page);
+            tap();
+            let action = p.poll_with_hits(page, false, |x, y| {
+                assert_eq!((x, y), (0.2, 0.6));
+                assert_eq!(cue(), None);
+                target
+            });
+            assert_eq!(action, target.map(|_| Action::Tap(0.2, 0.6)));
+            assert_eq!(cue(), expected);
+        }
+        show(10);
+        tap();
+        assert_eq!(
+            p.poll_with_hits(10, false, |_, _| {
+                show(11);
+                Some(TapTarget::Back)
+            }),
+            None
+        );
+        assert_eq!(cue(), None);
+        tap();
+        assert_eq!(p.poll_with_hits(11, true, |_, _| panic!()), None);
+        enqueue();
+        assert_eq!(
+            p.poll_with_hits(11, false, |_, _| panic!()),
+            Some(Action::Accept)
+        );
+        show(12);
+        tap();
+        let id = std::ptr::from_ref(p) as usize;
+        // SAFETY: none of the tested commands reads a pixel buffer.
+        let exchange = |owner, value, command| unsafe {
+            ifruit_phone_v1(owner, value, std::ptr::null(), 0, command)
+        };
+        let ticket = (exchange(id, 12, 5) >> 40) & 0x7f_ffff;
+        assert_ne!(ticket, 0);
+        assert_eq!(exchange(id + 1, ticket, 7), 0);
+        assert_eq!(exchange(id, ticket + 1, 7), 0);
+        assert_eq!(exchange(id, ticket, 8), 1);
+        assert_eq!(exchange(id, ticket, 7), 0);
+        assert_eq!(cue(), Some(Cue::Move));
+        show(13);
+        tap();
+        let next = (exchange(id, 13, 5) >> 40) & 0x7f_ffff;
+        assert_ne!(next, ticket);
+        assert_eq!(exchange(id, ticket, 7), 0);
+        assert_eq!(p.poll(13, true), None);
+        assert_eq!(exchange(id, next, 7), 0);
+        assert_eq!(cue(), None);
+        show(14);
         enqueue();
         drop(viewer);
-        assert_eq!(p.poll(6, false), None);
+        assert_eq!(p.poll(14, false), None);
         p.close();
         assert!(b.surface.lock().unwrap().owner.is_none());
         // A worker can confirm only the one live VISE action. It must

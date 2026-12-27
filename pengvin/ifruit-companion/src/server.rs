@@ -3039,6 +3039,91 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn provider_touch_waits_for_a_new_layout_from_the_same_owner() {
+        use crate::cues::Cue;
+        let direct = |app, screen, stamp, landscape| Route::Direct {
+            app,
+            screen,
+            stamp,
+            landscape,
+            ticket: 0,
+        };
+        for registered in [false, true] {
+            let bridge = native_phone();
+            let _viewer = bridge.latest.subscribe();
+            let mut sounds = bridge.sounds.subscribe();
+            let first = TouchSession::new(&bridge);
+            let other = TouchSession::new(&bridge);
+            let route = |stamp| {
+                if registered {
+                    direct(4, 7, stamp, false)
+                } else {
+                    Route::Provider(stamp)
+                }
+            };
+            let id = if registered {
+                crate::mirror::DIRECT | 21
+            } else {
+                21
+            };
+            bridge.switch_route(route(21));
+            let now = Instant::now();
+            let lock = || bridge.handset.lock().unwrap();
+            lock().refresh_provider(Some((id, false)), now);
+            assert_eq!(bridge.status_json()["confirm_touch"], false);
+            assert!(bridge.publish(&[0xff, 0xd8, 0xff, 0xd9]));
+            assert_eq!(bridge.status_json()["confirm_touch"], true);
+            let route_id = Some(bridge.status_snapshot().route_id);
+            for down in [1, 0] {
+                let Json(accepted) = first
+                    .send(TouchEvent {
+                        x: Some(0.25),
+                        y: Some(0.56),
+                        down: Some(down),
+                        route_id,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                assert_eq!(accepted["menu_touch"], true);
+            }
+            assert!(sounds.try_recv().is_err());
+            assert_eq!(lock().poll_provider(id, false, now) & 255, 1);
+            let next = |to, prev| bridge.provider_feedback(route(21), to, prev, now);
+            assert!(next(route(21), Some(id)).is_none());
+            assert!(next(Route::Native, Some(id)).is_none());
+            assert!(next(Route::Protected, Some(id)).is_none());
+            if registered {
+                for to in [
+                    direct(5, 7, 22, false),
+                    direct(4, 8, 22, false),
+                    direct(4, 7, 22, true),
+                    Route::Provider(22),
+                ] {
+                    assert!(next(to, Some(id)).is_none());
+                }
+            } else {
+                assert!(next(route(22), None).is_none());
+                assert!(next(route(22), Some(id + 1)).is_none());
+            }
+            let (cue, socket) = next(route(22), Some(id)).unwrap();
+            assert_eq!(cue, Cue::Select);
+            bridge.switch_route(route(22));
+            assert_eq!(bridge.status_json()["confirm_touch"], false);
+            bridge.phone_sound_to(cue, socket);
+            let sound = sounds.try_recv().unwrap();
+            let read = |s: &TouchSession<'_>| {
+                serde_json::from_str::<Value>(&s.sound_message(sound).unwrap()).unwrap()
+            };
+            assert_eq!(read(&first)["confirmed_touch"], true);
+            assert_eq!(read(&other)["cue"], "select");
+            assert!(read(&other).get("confirmed_touch").is_none());
+            assert!(sounds.try_recv().is_err());
+            assert!(next(route(22), Some(id)).is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn confirmed_touch_follows_the_visible_page_and_originating_socket() {
         let bridge = native_phone();
         let _viewer = bridge.latest.subscribe();
