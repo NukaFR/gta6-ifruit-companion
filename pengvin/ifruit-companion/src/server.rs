@@ -1888,7 +1888,7 @@ impl<'a> TouchSession<'a> {
         }
     }
 
-    pub(crate) fn sound_message(&self, event: crate::cues::Sound) -> Option<String> {
+    pub(crate) fn sound_message(&self, event: cues::Sound) -> Option<String> {
         event.message_for(Instant::now(), Some(self.id))
     }
 
