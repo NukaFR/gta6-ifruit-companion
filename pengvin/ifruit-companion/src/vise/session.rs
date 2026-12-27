@@ -58,14 +58,25 @@ pub(crate) struct Page {
     probe_seq: u32,
 }
 
+// Physical controls have a separate sequence and cannot carry app
+// notifications, ring tones or touch confirmations.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Navigation {
+    Move,
+    Select,
+    Back,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct LocalMove {
+pub(super) struct LocalNavigation {
     app: String,
     target: i32,
     challenge: u32,
     revision: u32,
-    local_move: u32,
+    local_seq: u32,
+    navigation: Navigation,
 }
 
 #[derive(Deserialize)]
@@ -137,7 +148,7 @@ struct Finger {
 pub(crate) struct Session {
     display: Option<Display>,
     challenge: u32,
-    last_local_move: u32,
+    last_local_seq: u32,
     last_probe: Option<Instant>,
     probe_seq: u32,
     answered: Option<u32>,
@@ -216,7 +227,7 @@ impl Session {
     pub(crate) fn reset(&mut self) {
         self.cancel();
         self.owner = None;
-        self.last_local_move = 0;
+        self.last_local_seq = 0;
         self.provider = None;
         self.conflict = false;
         self.display = None;
@@ -242,8 +253,8 @@ impl Session {
     }
     // Physical input is sound-only. It cannot acknowledge a touch, keep
     // a page alive or grant control while the app has suspended input.
-    pub(super) fn local_move(&mut self, event: &LocalMove) -> bool {
-        if event.local_move <= self.last_local_move
+    pub(super) fn local_navigation(&mut self, event: &LocalNavigation) -> Option<Cue> {
+        if event.local_seq <= self.last_local_seq
             || !self.live_owner()
             || !self.owner.as_ref().is_some_and(|p| {
                 p.action_receipts
@@ -254,10 +265,14 @@ impl Session {
                     && p.revision == event.revision
             })
         {
-            return false;
+            return None;
         }
-        self.last_local_move = event.local_move;
-        true
+        self.last_local_seq = event.local_seq;
+        Some(match event.navigation {
+            Navigation::Move => Cue::Move,
+            Navigation::Select => Cue::Select,
+            Navigation::Back => Cue::Back,
+        })
     }
     pub(crate) fn requires_route(&self) -> bool {
         self.provider.is_some()

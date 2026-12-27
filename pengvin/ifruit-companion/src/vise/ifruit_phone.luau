@@ -50,14 +50,17 @@ function API.bind(name, options)
     local inbox, seq, age, reply = {}, 0, 0, false
     local repaint, restricted, paging, scrolling, adjusting = false, false, false, false, false
     local capturing, catalog = false, nil
-    local localOnly, moveSeq = false, 0
-    local function moved()
+    local localOnly, localSeq = false, 0
+    local function navigation(kind)
         if challenge == 0 or not actionReceipts or restricted then return end
-        moveSeq += 1
+        if kind ~= "move" and kind ~= "select" and kind ~= "back" then return end
+        localSeq += 1
         pcall(vise.events.emit, "ifruit:page_v1", {
-            app=name, target=target, challenge=challenge, revision=revision, local_move=moveSeq,
+            app=name, target=target, challenge=challenge, revision=revision,
+            local_seq=localSeq, navigation=kind,
         })
     end
+    local function moved() navigation("move") end
     local scrollSeq, probeSeq = nil, nil
     local function scrolled()
         if scrollSeq == nil then return end
@@ -261,7 +264,7 @@ function API.bind(name, options)
         return action, confirmation(action)
     end
     return { poll = if pollReceipts then pollConfirmed else poll, close = close, step = step, needs_paint = needs_paint,
-        recent_probe = recent_probe, scrolled = scrolled, moved = moved }
+        recent_probe = recent_probe, scrolled = scrolled, navigation = navigation, moved = moved }
 end
 
 -- Bind once per app. After local input, step(liveTable, name, body, seconds,

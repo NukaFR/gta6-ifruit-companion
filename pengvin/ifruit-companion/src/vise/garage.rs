@@ -187,13 +187,17 @@ local function pollRemote(s, all, r)
     if shown == surface then verified = true end
     for _, key in ipairs(keys) do
         if Input.held(key) or Input.pressed(key) then
-            if waiting or key == "back" or key == "accept" or not handset.moved then
+            if waiting or not handset.navigation then
                 handset.close()
             else
                 -- Keep the surface for sound during key repeats. Changing
                 -- modes retires touches on both press and release.
                 handset.poll(surface, layout, false, false, true)
-                localNavigation = true
+                -- Back can detach the target inside buttons(). Every
+                -- active page handles it, including nested confirmations.
+                if Input.pressed("back") then handset.navigation("back")
+                elseif Input.pressed("accept") then localNavigation = "select"
+                else localNavigation = "move" end
             end
             return
         end
@@ -343,11 +347,15 @@ local function start(dt: number)"#,
     edit(
         &mut s,
         "    buttons()\n    if not open then return end",
-        r#"    local oldTab, oldHighlight = tab, highlight()
+        r#"    local oldTab, oldHighlight, oldDispatch = tab, highlight(), dispatched
     localNavigation = false
     buttons()
     if not open then return end
-    if localNavigation and (tab ~= oldTab or highlight() ~= oldHighlight) then handset.moved() end"#,
+    if localNavigation == "select" and (dispatched ~= oldDispatch or layout ~= page()) then
+        handset.navigation("select")
+    elseif localNavigation == "move" and (tab ~= oldTab or highlight() ~= oldHighlight) then
+        handset.navigation("move")
+    end"#,
     )?;
     if version == 12 {
         let jump = r#"at[tab] = math.clamp(at[tab] + (if side == "right" then 8 else -8), 1, math.max(1, #s.rows))"#;

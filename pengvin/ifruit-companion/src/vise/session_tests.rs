@@ -1199,49 +1199,54 @@ fn an_action_in_a_probe_slot_can_confirm_a_hit_after_a_slow_tick() {
 }
 
 #[test]
-fn physical_moves_are_scoped_to_live_pages_and_never_enable_input() {
+fn physical_navigation_is_scoped_to_live_pages_and_never_enable_input() {
     let (mut s, challenge, now) = connected();
-    let mut event = LocalMove {
+    let mut event = LocalNavigation {
         app: "contractor".into(),
         target: SCREEN.id,
         challenge,
         revision: 1,
-        local_move: 1,
+        local_seq: 1,
+        navigation: Navigation::Move,
     };
-    assert!(!s.local_move(&event)); // legacy page
+    assert_eq!(s.local_navigation(&event), None); // legacy page
     let list = |revision, local_only| Page {
         action_receipts: true,
         local_only,
         ..page(challenge, revision)
     };
     s.acknowledge(list(2, false), now);
-    assert!(!s.local_move(&event));
+    assert_eq!(s.local_navigation(&event), None);
     event.revision = 2;
     event.target += 1;
-    assert!(!s.local_move(&event));
+    assert_eq!(s.local_navigation(&event), None);
     event.target = SCREEN.id;
     event.app = "other".into();
-    assert!(!s.local_move(&event));
+    assert_eq!(s.local_navigation(&event), None);
     event.app = "contractor".into();
     event.challenge += 1;
-    assert!(!s.local_move(&event));
+    assert_eq!(s.local_navigation(&event), None);
     event.challenge = challenge;
     assert!(s.buttons(&[key(0x28)], false));
-    assert!(s.local_move(&event));
-    assert!(!s.local_move(&event));
+    assert_eq!(s.local_navigation(&event), Some(Cue::Move));
+    event.navigation = Navigation::Select;
+    assert_eq!(s.local_navigation(&event), None);
     assert_eq!(pending(&s), vec!["down"]);
     assert!(s.acknowledge(list(3, true), now));
     assert!(!s.active() && pending(&s).is_empty());
     assert!(!s.buttons(&[key(0x28)], false));
     event.revision = 3;
-    assert!(!s.local_move(&event));
-    event.local_move = 2;
+    assert_eq!(s.local_navigation(&event), None);
+    event.local_seq = 2;
     let deadline = s.deadline;
-    assert!(s.local_move(&event));
+    assert_eq!(s.local_navigation(&event), Some(Cue::Select));
+    event.local_seq = 3;
+    event.navigation = Navigation::Back;
+    assert_eq!(s.local_navigation(&event), Some(Cue::Back));
     assert_eq!(s.deadline, deadline);
     assert!(s.acknowledge(list(4, false), now));
     assert!(s.active() && pending(&s).is_empty());
-    event.local_move = 3;
+    event.local_seq = 4;
     event.revision = 5;
     s.acknowledge(
         Page {
@@ -1250,11 +1255,29 @@ fn physical_moves_are_scoped_to_live_pages_and_never_enable_input() {
         },
         now,
     );
-    assert!(!s.local_move(&event));
+    assert_eq!(s.local_navigation(&event), None);
     event.revision = 6;
     s.acknowledge(list(6, false), now);
     s.deadline = Some(now);
-    assert!(!s.local_move(&event));
+    assert_eq!(s.local_navigation(&event), None);
     s.reset();
-    assert!(!s.local_move(&event));
+    assert_eq!(s.local_navigation(&event), None);
+}
+
+#[test]
+fn local_navigation_cannot_send_alerts_or_confirm_phone_input() {
+    let mut report = serde_json::json!({
+        "app":"folder", "target":37, "revision":1, "challenge":2,
+        "local_seq":1, "navigation":"select"
+    });
+    let valid =
+        |v: &serde_json::Value| serde_json::from_value::<LocalNavigation>(v.clone()).is_ok();
+    assert!(valid(&report));
+    for kind in ["message", "ring", "end", "accept", ""] {
+        report["navigation"] = kind.into();
+        assert!(!valid(&report));
+    }
+    report["navigation"] = "back".into();
+    report["action_seq"] = 1.into();
+    assert!(!valid(&report));
 }

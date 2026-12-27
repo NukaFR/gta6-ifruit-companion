@@ -55,7 +55,7 @@ end"#,
 	local cancel_capture = action and action.capture
 	local confirm_cancel = cancel_capture and action.confirm
 	if cancel_capture then action = nil end
-	local ok, event, row = pcall(ListMenu.update, action, phone_input and SCREEN.phone_moved or nil)"#,
+	local ok, event, row = pcall(ListMenu.update, action, phone_input and SCREEN.phone_navigation or nil)"#,
             )?;
         }
         "lib/contractor_screen.luau" => screen(&mut s)?,
@@ -302,8 +302,19 @@ local function owns_surface()
 	if surface == rt.id then verified = true return true end
 	return not verified and rt.was >= 0 and surface == rt.was
 end
-function M.phone_moved()
-	if polling and shown and not shown.capture and handset.moved and owns_surface() then handset.moved() end
+-- Use the validated layout. "home" also opens Files from a debrief,
+-- and "go:more" on the home page opens a submenu rather than leaving it.
+local function back_row(row)
+	if not row or row ~= #shown.rows then return false end
+	local page, action = shown.page, shown.rows[row][1]
+	return (action == "back" and page == "confirm")
+		or (action == "home" and (page == "work" or page == "cat" or page == "more"))
+		or (action == "go:more" and (page == "controls" or page == "guide" or page == "about"))
+end
+function M.phone_navigation(kind, row)
+	if polling and shown and not shown.capture and handset.navigation and owns_surface() then
+		handset.navigation(if kind == "select" and back_row(row) then "back" else kind)
+	end
 end
 function M.phone_action(menu, active, blocked)
 	local layout = shown or painting
@@ -369,7 +380,9 @@ function M.phone_action(menu, active, blocked)
 			if x >= 6 and x < box[3] and y >= box[1] and y < box[2] and y < 366 and shown.rows[row] ~= nil then
 				local enabled = shown.rows[row][3]
 				if (painted ~= gen and not enabled) or (enabled and not box[4]) then return end
-				return {kind = "accept", row = row, confirm = confirm}
+				local receipt = confirm
+				if confirm and back_row(row) then receipt = function() confirm("back") end end
+				return {kind = "accept", row = row, confirm = receipt}
 			end
 		end
 	elseif a.kind == "up" or a.kind == "left" or a.kind == "tab_left" then
@@ -391,7 +404,7 @@ fn driving(s: &mut String) -> Option<()> {
     edit(
         s,
         "function L.update()",
-        "function L.is_enabled(row)\n\t\treturn enabled[row] == true\n\tend\n\tfunction L.update(action, moved)",
+        "function L.is_enabled(row)\n\t\treturn enabled[row] == true\n\tend\n\tfunction L.update(action, navigation)",
     )?;
     edit(
         s,
@@ -432,35 +445,37 @@ fn driving(s: &mut String) -> Option<()> {
     )?;
     // The car list can also close in response to a real button. Only
     // acknowledge the remote branch, after the enabled check and close.
-    for (event, kind) in [("picked", "accept"), ("back", "back")] {
+    for (event, kind, sound) in [("picked", "accept", "select"), ("back", "back", "back")] {
         let result = format!(r#"return "{event}", row"#);
         edit(
             s,
             &result,
             &format!(
-                "if remote == \"{kind}\" and action.confirm then action.confirm() end\n\t\t\t{result}"
+                r#"if remote == "{kind}" and action.confirm then action.confirm()
+			elseif not remote and navigation then pcall(navigation, "{sound}", row) end
+			{result}"#
             ),
         )?;
     }
     edit(
         s,
         "\t\treturn nil, nil\n\tend\n\treturn L",
-        "\t\tif moved and not remote and before ~= highlight then pcall(moved) end\n\t\treturn nil, nil\n\tend\n\treturn L",
+        "\t\tif navigation and not remote and before ~= highlight then pcall(navigation, \"move\") end\n\t\treturn nil, nil\n\tend\n\treturn L",
     )?;
     edit(
         s,
         "function W.update()",
-        "W.ifruit_v1 = game_list.ifruit_list_v1 == true\n\tfunction W.is_enabled(row)\n\t\treturn now.is_enabled(row)\n\tend\n\tfunction W.changing()\n\t\treturn now ~= want\n\tend\n\tfunction W.update(action, moved)",
+        "W.ifruit_v1 = game_list.ifruit_list_v1 == true\n\tfunction W.is_enabled(row)\n\t\treturn now.is_enabled(row)\n\tend\n\tfunction W.changing()\n\t\treturn now ~= want\n\tend\n\tfunction W.update(action, navigation)",
     )?;
     edit(
         s,
         "local event, row = game_list.update()",
-        "local event, row = game_list.update(now == game_list and action or nil, now == game_list and moved or nil)",
+        "local event, row = game_list.update(now == game_list and action or nil, now == game_list and navigation or nil)",
     )?;
     edit(
         s,
         "event, row = car.update()",
-        "event, row = car.update(action, moved)",
+        "event, row = car.update(action, navigation)",
     )?;
     Some(())
 }
@@ -472,7 +487,7 @@ fn game_list(s: &mut String) -> Option<()> {
     edit(
         s,
         "function ListMenu.update(): (string?, number?)",
-        "ListMenu.ifruit_list_v1 = true\nfunction ListMenu.update(action: {kind: string, row: number?, rows: number?, scrolled: (() -> ())?, confirm: (() -> ())?}?, on_move: (() -> ())?): (string?, number?)",
+        "ListMenu.ifruit_list_v1 = true\nfunction ListMenu.update(action: {kind: string, row: number?, rows: number?, scrolled: (() -> ())?, confirm: (() -> ())?}?, navigation: ((string, number?) -> ())?): (string?, number?)",
     )?;
     edit(
         s,
@@ -502,8 +517,10 @@ fn game_list(s: &mut String) -> Option<()> {
         r#"local moved = (pressed[UP] or pressed[DOWN]) and before ~= highlight
     if remote and action and action.confirm then
         if moved or event == "picked" or event == "back" then action.confirm() end
-    elseif not remote and moved and not event and on_move then
-        pcall(on_move)
+    elseif not remote and navigation then
+        if event == "picked" then pcall(navigation, "select", row)
+        elseif event == "back" then pcall(navigation, "back", row)
+        elseif moved and not event then pcall(navigation, "move", row) end
     end
     if remote and is_open then sync_in = 1 end
     if is_open and sync_in > 0 then"#,

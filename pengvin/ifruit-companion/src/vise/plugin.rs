@@ -23,7 +23,7 @@ const RING: &str = "ifruit:ring_v1";
 enum Report {
     Page(super::Page),
     Scroll(super::session::ScrollReceipt),
-    Local(super::session::LocalMove),
+    Local(super::session::LocalNavigation),
     Action(super::session::ActionReceipt),
     Overlay { overlay_busy: bool },
 }
@@ -75,14 +75,17 @@ unsafe extern "C" fn page(_: usize, _: Utf8, payload: Utf8) {
                     });
                 }
                 Report::Local(event) => {
-                    if bridge.menu_ready()
-                        && bridge
+                    if bridge.menu_ready() {
+                        let cue = bridge
                             .handset
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .local_move(&event)
-                    {
-                        bridge.selection_sound();
+                            .local_navigation(&event);
+                        match cue {
+                            Some(Cue::Move) => bridge.selection_sound(),
+                            Some(cue) => bridge.phone_sound(cue),
+                            None => {}
+                        }
                     }
                 }
                 Report::Scroll(receipt) => {

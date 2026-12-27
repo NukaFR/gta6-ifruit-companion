@@ -2,15 +2,16 @@
 local listener, page, draws, target = nil, nil, 0, 35
 -- PengVIn keeps reporting the phone's stock ID even when the host has
 -- observed the script attaching surface 321.
-local receipts, steps = {}, 0
+local receipts, steps, lastLocal = {}, 0, nil
 local reported = 35
 local fail_rect = false
 local vise = {
     events = {
         on = function(_, f) listener = f end,
         emit = function(_, value)
-            if value.local_move then
-                assert(value.target == 321 and value.challenge == 42 and value.revision == page.revision)
+            if value.local_seq then
+                assert(value.target == 321 and value.challenge == page.challenge and value.revision == page.revision)
+                lastLocal = value.navigation
                 steps += 1
             elseif value.action_seq then table.insert(receipts, value) else page = value end
         end,
@@ -91,10 +92,11 @@ assert(draws == 1)
 listener({target=321, kind="probe", challenge=42, repaint=true})
 frame(false)
 assert(draws == 2 and page.open and page.challenge == 42)
-M.phone_moved()
-assert(steps == 1 and #receipts == 0)
+M.phone_navigation("ring")
+M.phone_navigation("move")
+assert(steps == 1 and #receipts == 0 and lastLocal == "move")
 reported = 99
-M.phone_moved()
+M.phone_navigation("move")
 assert(steps == 1)
 reported = 35
 listener({target=321, kind="probe", challenge=42})
@@ -102,7 +104,7 @@ frame(false)
 assert(draws == 2)
 listener({target=321, kind="repaint"})
 frame(true)
-M.phone_moved()
+M.phone_navigation("move")
 assert(steps == 1)
 frame(false)
 assert(draws == 2 and not page.open)
@@ -133,6 +135,22 @@ local function expect_row(y, row)
     assert(a and a.kind == "accept" and a.row == row, "wrong row " .. row)
     assert(page.action_receipts and type(a.confirm) == "function", "tap must carry an exact receipt")
 end
+-- A painted Back is still a row pick. Report its role only after the
+-- list accepts it. Enter on the same row should have the same sound.
+local function check_button(y, row, back)
+    local a = send("tap", y)
+    assert(a and a.kind == "accept" and a.row == row)
+    a.confirm()
+    local receipt = table.remove(receipts)
+    assert(receipt.action_seq == seq and (receipt.tap_back == true) == back, "wrong row sound")
+    lastLocal = nil
+    M.phone_navigation("select", row)
+    assert(lastLocal == (if back then "back" else "select"))
+end
+arm()
+check_button(111, 1, false)
+check_button(133, 3, true)
+
 -- A complete list must reject actions that were in flight when
 -- another app replaced the display, including Back and navigation.
 for _, kind in {"tap", "back", "down", "tab_right", "accept", "scroll"} do
@@ -254,6 +272,8 @@ assert(send("accept") == nil, "Select used a different physical highlight")
 focus = nil
 assert(send("accept").kind == "accept")
 expect_row(115, 1)
+check_button(115, 1, false)
+check_button(129, 2, true)
 print("Contractor highlight hit reuse, scrolled layouts, action identity, vehicle and confirmation guards passed")
 
 -- Exercise the real binding scanner. Only a matching capture can be cancelled.

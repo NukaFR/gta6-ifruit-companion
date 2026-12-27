@@ -186,17 +186,7 @@ local function phone_detach()
     up = DIR_UP, down = DIR_DOWN, left = DIR_LEFT, right = DIR_RIGHT,
     accept = ACT_ACCEPT, back = ACT_BACK,
 }
-local function read_handset(sig, pressed)
-    if state.mode ~= "phone" or phone.on == nil or phone.rt < 0
-        or drawn == nil or drawn ~= page_key() or app_on_screen() then
-        release_handset()
-        return
-    end
-    for _, down in sig do
-        if down then release_handset() return end
-    end
-    local action, confirm = handset.poll(phone.rt, drawn, not atlasReady)
-    if action == nil then return end
+local function attached()
     -- The HUD getter can keep reporting the saved stock ID until
     -- this phone first reports the folder's own render target.
     local shown = entity_rt_id(phone.on)
@@ -204,8 +194,32 @@ local function read_handset(sig, pressed)
     if (shown ~= phone.rt and (verified == phone.on or phone.was_rt < 0 or shown ~= phone.was_rt))
         or find_phone_entity() ~= phone.on then
         release_handset()
+        return false
+    end
+    return true
+end
+local function physical_navigation(kind)
+    if attached() and check_atlas(0, true) then handset.navigation(kind) end
+end
+local function read_handset(sig, pressed)
+    if state.mode ~= "phone" or phone.on == nil or phone.rt < 0
+        or drawn == nil or drawn ~= page_key() or app_on_screen() then
+        release_handset()
         return
     end
+    local physical = false
+    for _, down in sig do
+        if down then physical = true break end
+    end
+    if physical and (not handset.navigation or not atlasReady) then
+        release_handset()
+        return
+    end
+    local action, confirm = handset.poll(phone.rt, drawn, not atlasReady, false, physical)
+    -- Skip native attachment and atlas probes during the repeat delay.
+    if physical then return nil, physical_navigation end
+    if action == nil then return end
+    if not attached() then return end
     if action.kind ~= "back" and not check_atlas(0, true) then return end
     if action.kind == "tap" then
         if action.held_ms ~= nil or type(action.x) ~= "number" or type(action.y) ~= "number" then return end
@@ -252,20 +266,22 @@ local function step_handover()"#,
     edit(
         &mut s,
         "            held = sig\n\n            for _, dir in { DIR_UP, DIR_DOWN, DIR_LEFT, DIR_RIGHT } do",
-        "            held = sig\n            local previous, confirm = state.sel, nil\n            if still_open then confirm = read_handset(sig, pressed) end\n\n            for _, dir in { DIR_UP, DIR_DOWN, DIR_LEFT, DIR_RIGHT } do",
+        "            held = sig\n            local previous, confirm, physical = state.sel, nil, nil\n            if still_open then confirm, physical = read_handset(sig, pressed) end\n\n            for _, dir in { DIR_UP, DIR_DOWN, DIR_LEFT, DIR_RIGHT } do",
     )?;
     // Recheck the actual launch guard, including controller Select on a
     // locked tile. A close releases the page before a later redraw can play.
     edit(
         &mut s,
         "local function launch_selected()",
-        "local function launch_selected(confirm)",
+        "local function launch_selected(confirm, physical)",
     )?;
     let guard = "if target == nil or target.locked then\n        return\n    end";
     edit(
         &mut s,
         guard,
-        &format!("{guard}\n    if confirm then confirm() end"),
+        &format!(
+            "{guard}\n    if confirm then confirm() elseif physical then physical(\"select\") end"
+        ),
     )?;
     edit(
         &mut s,
@@ -273,12 +289,12 @@ local function step_handover()"#,
             elseif pressed[ACT_BACK] then
                 close_folder()
             end"#,
-        r#"                launch_selected(confirm)
+        r#"                launch_selected(confirm, physical)
             elseif pressed[ACT_BACK] then
-                if confirm then confirm() end
+                if confirm then confirm() elseif physical then physical("back") end
                 close_folder()
-            elseif confirm and state.sel ~= previous then
-                confirm()
+            elseif state.sel ~= previous then
+                if confirm then confirm() elseif physical then physical("move") end
             end"#,
     )?;
     Some(s)

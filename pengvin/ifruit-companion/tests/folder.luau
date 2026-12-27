@@ -2,7 +2,7 @@
 -- Read tap points from the actual draw calls, including the short last page.
 local listeners, names, launches = {}, {}, {}
 local tick, page, held, selected
-local clicks = {}
+local clicks, localSounds = {}, {}
 local phoneInHand, reported = "phone", nil
 local surface, launch, busy, watched = 35, false, false, false
 local atlas, canLoad, loads, checks = true, true, 0, 0
@@ -27,7 +27,12 @@ local function call(hash, _sig, _entity, _slot, target)
 end
 local function emit(topic, msg)
     if topic == "ifruit:page_v1" and msg.app then
-        if msg.action_seq then table.insert(clicks, msg.action_seq) else page = msg end
+        if msg.local_seq then
+            assert(page.open and page.local_only and page.challenge == msg.challenge)
+            assert(msg.revision == page.revision and msg.target == surface)
+            assert(msg.local_seq == #localSounds + 1)
+            table.insert(localSounds, msg.navigation)
+        elseif msg.action_seq then table.insert(clicks, msg.action_seq) else page = msg end
     end
     if topic == "pengvin_phone_folder:open" then table.insert(launches, msg.id) end
 end
@@ -187,14 +192,20 @@ tap(icons["App 5"]) step()
 assert(not page.open and #launches == 0, "action followed an old phone entity")
 phoneInHand = "phone"
 step(2) probe()
+assert(#localSounds == 0, "a touch or lost display played a physical cue")
+tap(labels["App 5"])
 held = "DPAD_RIGHT"
 step()
-assert(not page.open, "physical navigation did not revoke phone control")
+assert(page.local_only and #localSounds == 1 and localSounds[1] == "move")
+local suspended = page
 tap(labels["App 5"]) step()
 held = nil
 step(2) probe()
 assert(selected == "App 2" and #launches == 0, "held input lost priority between repeats")
-assert(#clicks == 2, "physical moves and lost attachments must stay silent")
+assert(#clicks == 2 and #localSounds == 1, "physical move confirmed a tap or repeated too soon")
+assert(not page.local_only and suspended.revision ~= page.revision)
+tap(labels["App 5"], suspended) step()
+assert(#launches == 0 and #clicks == 2)
 send("left") step(2) probe()
 assert(#clicks == 3 and clicks[3] == seq)
 assert(selected == "App 1", "directional navigation changed")
@@ -301,6 +312,42 @@ assert(#clicks == count, "texture loss must not click")
 send("back") step(5)
 assert(#clicks == count + 1 and clicks[#clicks] == seq)
 assert(not page.open and not watched and #launches == 3, "unavailable texture trapped Back")
+-- Fresh folder with one locked and one launchable tile. The original
+-- launch guard still owns acceptance, even during a simultaneous tap.
+atlas, canLoad = true, true
+apps = {full[3], full[1]}
+refresh()
+open()
+local function push(button)
+    held = button
+    step()
+    held = nil
+    step(3)
+end
+if selected ~= "App 3" then push("DPAD_LEFT") end
+assert(selected == "App 3")
+local beforeLocal = #localSounds
+held = "DPAD_RIGHT"
+local queried = checks
+step(15) -- 350 ms after press, one repeat
+assert(selected == "App 3" and #localSounds == beforeLocal + 2 and checks - queried <= 3)
+held = nil
+step(2) probe()
+beforeLocal = #localSounds
+push("DPAD_UP") -- clamped
+tap(icons["App 2"])
+push("A") -- locked
+assert(#localSounds == beforeLocal and #launches == 3)
+push("DPAD_RIGHT")
+assert(selected == "App 2" and localSounds[beforeLocal+1] == "move")
+push("A")
+step(5)
+assert(#launches == 4 and launches[4] == apps[2].id and not page.open)
+assert(#localSounds == beforeLocal+2 and localSounds[#localSounds] == "select")
+open()
+push("B")
+assert(not page.open and #launches == 4 and localSounds[beforeLocal+3] == "back")
+assert(#clicks == count+1, "a physical action consumed a handset receipt")
 local idle = checks
 step(52)
 assert(checks == idle, "closed folder kept probing")

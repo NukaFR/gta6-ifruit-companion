@@ -2,7 +2,7 @@
 local function run(mode)
     local callbacks, reply, physical, display = {}, nil, nil, 35
     local launch, presses, lastPress = true, 0, nil
-    local steps = 0
+    local steps, cues = 0, {}
     local moves, clicks, tappedBack = 0, {}, nil
     local function noop() end
     local function down(key) return physical == key end
@@ -11,12 +11,13 @@ local function run(mode)
             on = function(event, f) callbacks[event] = f end,
             emit = function(event, value)
                 if event == "ifruit:page_v1" then
-                    if value.local_move then
+                    if value.local_seq then
                         assert(reply.open and reply.local_only and not reply.back_only)
                         assert(value.target == 321 and value.challenge == 91)
                         assert(value.revision == reply.revision and value.app == reply.app)
-                        assert(value.local_move == steps + 1)
-                        steps += 1
+                        assert(value.local_seq == #cues + 1)
+                        table.insert(cues, value.navigation)
+                        if value.navigation == "move" then steps += 1 end
                     elseif value.action_seq then
                         assert(value.target == 321 and value.challenge == 91)
                         assert(value.revision == reply.revision and value.app == reply.app)
@@ -325,6 +326,23 @@ local function run(mode)
             physical = nil
             sync()
             assert(tab == MOD and at[MOD] == 2 and presses == 2)
+            local accepted = #clicks
+            local function keypress(key)
+                physical = key
+                tick(.01)
+                physical = nil
+                if open then sync() end
+            end
+            send("tab_left")
+            keypress("accept")
+            assert(inside and not asking and tab == MOD)
+            keypress("accept") -- slider row has no action on Select
+            assert(#cues == 2 and cues[2] == "select")
+            keypress("back")
+            assert(open and not inside and cues[3] == "back")
+            keypress("back")
+            assert(not open and display == 35 and #cues == 4 and cues[4] == "back")
+            assert(#clicks == accepted and presses == 2)
             return
         end
         send("right", single)

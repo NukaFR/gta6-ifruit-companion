@@ -74,20 +74,22 @@ For a native worker running inside the same PengVIn process on Linux x86-64, `st
 
 ### Keyboard and controller navigation
 
-When a physical direction changes a selection on a visible menu, call `phone.moved()` once after the change. This requires action receipts and a current page. It plays a navigation sound on Android without confirming a touch or vibrating the handset. Skip it for redraws, blocked moves, and actions from the handset. The Contractor uses this for its on-foot and in-car lists.
+Call `phone.navigation(kind)` once for an accepted keyboard or controller action on a visible page with action receipts enabled. Use `"move"` when the highlight changes, `"select"` when an item opens or activates, and `"back"` when the user leaves a page. The shorthand `phone.moved()` sends `"move"`. If the menu closes, report the action just after its final check and before detaching the display.
 
-If your menu suspends touch while a direction is held, use the fifth argument to `poll` on each held tick, as ViceGarage does. The SDK discards pending touches on both press and release. Keep calling `close` when the menu loses the screen. Older SDKs have no `moved` function, so keep the original fallback.
+These sounds never confirm a touch or vibrate the handset. Skip redraws, locked items, blocked moves and actions from the handset. The Apps folder, ViceGarage and The Contractor use this API.
+
+If your menu suspends touch while a physical button is held, use the fifth argument to `poll` on each held tick, as ViceGarage does. The SDK discards pending touches on both press and release. Keep calling `close` when the menu loses the screen. Older SDKs have no `navigation` function, so keep the original fallback.
 
 ```luau
 if physicalDirectionHeld then
-    if phone.moved then
+    if phone.navigation then
         phone.poll(target, drawnPage, false, false, true)
     else
         phone.close()
     end
     local before = selected
     handlePhysicalDirection()
-    if phone.moved and selected ~= before then phone.moved() end
+    if phone.navigation and selected ~= before then phone.navigation("move") end
     return
 end
 ```
