@@ -1,6 +1,6 @@
 //! PengVIn phone availability and live UI detection on the script thread.
 use super::Companion;
-use pengvin_mod::Host;
+use pengvin_mod::{Host, phone::PhoneState};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
@@ -64,40 +64,72 @@ pub(super) struct PhoneStatus {
     pub(super) ready: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    Home,
+    Native,
+}
+
+impl Surface {
+    fn read(phone: PhoneState, recovered: bool, native: impl FnOnce() -> bool) -> Option<Self> {
+        if crate::grid::home(phone) {
+            Some(Self::Home)
+        } else if recovered && phone.flags == PhoneState::HOME && phone.open == 0 && native() {
+            Some(Self::Native)
+        } else {
+            None
+        }
+    }
+}
+
 /// Some openings go directly from raising (active, 9) to -1 and
 /// never publish a Reminders label. A normal opening or a closing task
 /// must not be mistaken for this transition.
 #[derive(Default)]
 pub(super) struct Opening {
     raising: bool,
-    free_since: Option<Instant>,
+    recovered: bool,
+    observed: Option<(Surface, Instant)>,
 }
 
 impl Opening {
-    fn confirms_home(
+    fn confirms_page(
         &mut self,
         active: bool,
         state: i32,
         access: Option<PhoneAccess>,
         was_visible: bool,
         now: Instant,
-        free_home: impl FnOnce() -> bool,
+        page: impl FnOnce(bool) -> Option<Surface>,
     ) -> bool {
         if state != -1 || !was_visible || !access.is_some_and(|a| a.task_running && !a.loading) {
-            self.raising = active && state == 9;
-            self.free_since = None;
+            *self = Self {
+                raising: active && state == 9,
+                ..Self::default()
+            };
             return false;
         }
         // Even a live grid is too early for Escape while the hand rises.
-        if !self.raising || active || !free_home() {
-            self.free_since = None;
+        if !self.raising || active {
+            self.observed = None;
+            self.recovered = false;
             return false;
         }
-        // PengVIn can retain FREE for 150 ms after a frame. Observe a
-        // selected, uncovered upright home beyond that lifetime. Losing
-        // it withdraws permission immediately, even during a long stow.
-        let since = *self.free_since.get_or_insert(now);
-        now.saturating_duration_since(since) > Duration::from_millis(150)
+        let Some(surface) = page(self.recovered) else {
+            self.observed = None;
+            return false;
+        };
+        // PengVIn can retain a screen flag for 150 ms. Require a renewed
+        // free home first. Never carry its timer over to a covered page.
+        let Some((previous, since)) = self.observed.filter(|(seen, _)| *seen == surface) else {
+            self.observed = Some((surface, now));
+            return false;
+        };
+        if now.saturating_duration_since(since) <= Duration::from_millis(150) {
+            return false;
+        }
+        self.recovered |= previous == Surface::Home;
+        self.recovered
     }
 }
 
@@ -163,8 +195,18 @@ impl Companion {
             .visible
             .load(std::sync::atomic::Ordering::Relaxed);
         let home = || crate::grid::home(self.host.phone().state());
-        let confirmed =
-            opening.confirms_home(active, state, access, was_visible, Instant::now(), home);
+        let confirmed = opening.confirms_page(
+            active,
+            state,
+            access,
+            was_visible,
+            Instant::now(),
+            |recovered| {
+                Surface::read(self.host.phone().state(), recovered, || {
+                    self.capture.paint.native_page()
+                })
+            },
+        );
         phone_status(
             active,
             state,
@@ -271,7 +313,6 @@ mod tests {
 
     #[test]
     fn missing_label_after_raising_requires_a_renewed_free_grid() {
-        use pengvin_mod::phone::PhoneState;
         let start = Instant::now();
         let task = PhoneAccess {
             loading: false,
@@ -286,13 +327,13 @@ mod tests {
         };
         let mut opening = Opening::default();
         let mut sample = |ms, active, state, phone| {
-            let confirmed = opening.confirms_home(
+            let confirmed = opening.confirms_page(
                 active,
                 state,
                 Some(task),
                 true,
                 start + Duration::from_millis(ms),
-                || crate::grid::home(phone),
+                |recovered| Surface::read(phone, recovered, || false),
             );
             phone_status(
                 active,
@@ -341,6 +382,63 @@ mod tests {
     }
 
     #[test]
+    fn native_page_needs_a_recovered_home_and_its_own_fresh_evidence() {
+        let mut opening = Opening::default();
+        let now = Instant::now();
+        let task = Some(PhoneAccess {
+            loading: false,
+            can_use: false,
+            task_running: true,
+        });
+        let home = PhoneState {
+            flags: PhoneState::HOME | PhoneState::FREE,
+            selected: 5,
+            slot: 2,
+            ..PhoneState::default()
+        };
+        let page = PhoneState {
+            flags: PhoneState::HOME,
+            ..home
+        };
+        let mut sample = |ms, state, phone, known| {
+            opening.confirms_page(
+                state == 9,
+                state,
+                task,
+                true,
+                now + Duration::from_millis(ms),
+                |recovered| Surface::read(phone, recovered, || known),
+            )
+        };
+        assert!(!sample(0, 9, home, false));
+        assert!(!sample(100, -1, page, true));
+        assert!(!sample(500, -1, page, true));
+        assert!(!sample(600, -1, home, false));
+        assert!(sample(760, -1, home, false));
+        assert!(!sample(800, -1, page, true));
+        assert!(!sample(950, -1, page, true));
+        assert!(sample(951, -1, page, true));
+        assert!(!sample(960, -1, page, false));
+        assert!(!sample(970, -1, page, true));
+        assert!(!sample(1200, -1, PhoneState { open: 7, ..page }, true));
+        assert!(!sample(
+            1400,
+            -1,
+            PhoneState {
+                flags: page.flags | PhoneState::LANDSCAPE,
+                ..page
+            },
+            true
+        ));
+        assert!(!sample(1600, -1, PhoneState::default(), true));
+        assert!(!sample(1700, -1, home, false));
+        assert!(sample(1900, -1, home, false));
+        assert!(!sample(2000, 4, page, true));
+        assert!(!sample(2300, -1, page, true));
+        assert!(!sample(2600, -1, page, true));
+    }
+
+    #[test]
     fn continuing_task_or_cached_home_cannot_start_a_recovery() {
         let task = PhoneAccess {
             loading: false,
@@ -375,7 +473,9 @@ mod tests {
         ] {
             let mut opening = Opening::default();
             let mut check = |a, s, access, v, t| {
-                opening.confirms_home(a, s, access, v, now + Duration::from_millis(t), || true)
+                opening.confirms_page(a, s, access, v, now + Duration::from_millis(t), |_| {
+                    Some(Surface::Home)
+                })
             };
             assert!(!check(false, -1, Some(task), true, 0));
             assert!(!check(false, -1, Some(task), true, 300));

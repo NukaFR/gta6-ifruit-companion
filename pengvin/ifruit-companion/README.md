@@ -398,7 +398,12 @@ Notes for anyone scripting the title:
 - Send a single conditional `POST /api/unlock`. A 503 means the request was rejected.
   Wait for readiness and focus before trying again. A rapid reopen can briefly report
   phone state `-1` while the home grid is still live. The mod checks the phone task and
-  the Reminders prompt before treating that grid as interactive.
+  the Reminders prompt. If the state goes straight from raising to missing and that
+  prompt is unavailable, the upright home must stay free with a selected tile for
+  more than 150 ms after the hand finishes rising. A running task alone cannot enable Back.
+  After that recovery, the matching renderer can also confirm a known native page
+  over the home. The page needs its own 150 ms check. An unknown page, a missing
+  renderer reply or loss of the phone task disables this fallback immediately.
 - The phone opens in 3rd person only while a `/stream` viewer is attached (connect the stream
   before sending `UP`).
 

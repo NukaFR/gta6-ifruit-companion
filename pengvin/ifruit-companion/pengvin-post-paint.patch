@@ -2252,7 +2252,7 @@ index 37788825..30c9f5cb 100644
 +    }
 +}
 diff --git i/crates/pengvin-runtime/src/phone/mod.rs w/crates/pengvin-runtime/src/phone/mod.rs
-index dee6422a..a276ce33 100644
+index dee6422a..620c88b7 100644
 --- i/crates/pengvin-runtime/src/phone/mod.rs
 +++ w/crates/pengvin-runtime/src/phone/mod.rs
 @@ -22,7 +22,7 @@ mod pages;
@@ -2283,7 +2283,7 @@ index dee6422a..a276ce33 100644
      /// The phone is on its side or upright now, as the player holds it: its next picture is laid that
      /// way.
      fn rotated(&self, _landscape: bool) {}
-@@ -484,6 +496,144 @@ pub struct Doing {
+@@ -484,6 +496,152 @@ pub struct Doing {
      pub side: bool,
  }
 
@@ -2342,6 +2342,14 @@ index dee6422a..a276ce33 100644
 +/// Query with (ticket, action) = (0, 0). An action must echo the entire
 +/// ticket, including the app's registration and layout serial in the high bits.
 +pub(crate) extern "C" fn extra_on_screen(screen: u64, id: u32, stamp: u64, ticket: u64, action: u8) -> u64 {
++    // Read-only script-thread query. No destination, no input, and an
++    // exact reply so that a legacy helper cannot accidentally opt in.
++    if action == 253 && (screen, id, stamp, ticket) == (0, 0, 0x4946_4150_5000_0001, 0) {
++        let live = !ASKING.load(Ordering::Acquire) && title_s_up()
++            && open_now().is_none() && over().is_none() && !turn::wanted()
++            && with(|p| p.paged()) == Some(true) && pages::navigable();
++        return if live { stamp } else { 0 };
++    }
 +    // Untagged directional press with feedback. Older helpers return zero
 +    // for this unknown opcode. Here even rejections are final so the client
 +    // cannot retry against a new app through the older input callback.
@@ -2428,7 +2436,7 @@ index dee6422a..a276ce33 100644
  pub fn doing() -> Doing {
      let side = turn::wanted();
      if is_open(SIDE_ID) {
-@@ -919,12 +1069,66 @@ pub(crate) fn deliver() {
+@@ -919,12 +1077,66 @@ pub(crate) fn deliver() {
                      screen::darken(id);
                  }
              }
@@ -2497,7 +2505,7 @@ index dee6422a..a276ce33 100644
              News::Over => {
                  if let Some(landscape) = apps::opens(id, open_apps(|o| o.side())) {
                      app.rotated(landscape);
-@@ -936,6 +1140,7 @@ pub(crate) fn deliver() {
+@@ -936,6 +1148,7 @@ pub(crate) fn deliver() {
              }
              News::Rotate => {
                  if let Some(landscape) = apps::rotate(id) {
@@ -2505,7 +2513,7 @@ index dee6422a..a276ce33 100644
                      // It stays so once the app is closed.
                      open_apps(|o| o.hold(landscape));
                      app.rotated(landscape);
-@@ -1630,11 +1835,16 @@ fn upright(t: Title, home: Home, inputs: bool, free: bool, covered: bool) -> Res
+@@ -1630,11 +1843,16 @@ fn upright(t: Title, home: Home, inputs: bool, free: bool, covered: bool) -> Res
      } else {
          scroll::hide();
      }
@@ -2524,7 +2532,7 @@ index dee6422a..a276ce33 100644
      set_home_up(free);
      let to_open = TO_OPEN.swap(0, Ordering::AcqRel);
      if free && to_open != 0 {
-@@ -1648,6 +1858,17 @@ fn upright(t: Title, home: Home, inputs: bool, free: bool, covered: bool) -> Res
+@@ -1648,6 +1866,17 @@ fn upright(t: Title, home: Home, inputs: bool, free: bool, covered: bool) -> Res
              if land.is_some() {
                  arrange(t, home, land)?;
              }
@@ -3115,6 +3123,128 @@ index deacb054..37c6beff 100644
 +        assert!(!a.remote(1, 2, stamp, 0));
 +    }
 +}
+diff --git i/crates/pengvin-runtime/src/phone/pages.rs w/crates/pengvin-runtime/src/phone/pages.rs
+index b09082e0..86f424fe 100644
+--- i/crates/pengvin-runtime/src/phone/pages.rs
++++ w/crates/pengvin-runtime/src/phone/pages.rs
+@@ -194,6 +194,77 @@ pub(super) fn alone() -> bool {
+     home && !other
+ }
+
++/// Script-thread evidence for a recovered phone. Require the home and a
++/// known, navigable page. An extra dialog, camera or foreign page vetoes it.
++#[derive(Default)]
++struct PhonePages {
++    home: bool,
++    app: bool,
++    blocked: bool,
++}
++
++impl PhonePages {
++    fn see(&mut self, id: Option<[u32; 2]>) {
++        match id {
++            Some([HOME, PHONE]) => self.home = true,
++            // Title page names from the phone tree, independent of tile order.
++            Some([0x14EA_8852 | 0x3D00_F793, PHONE]) => self.app = true, // Contacts
++            Some([0x03F1_ED4E | 0x92C7_20BB, PHONE]) => self.app = true, // WhatUp
++            Some([0xA5BA_55AA | WALLPAPERS, PHONE]) => self.app = true, // Settings
++            Some([0xC978_CB5D | 0xECE9_00EE, PHONE]) => self.app = true, // News
++            Some([0x5AA2_157B | 0xE348_8CBF, PHONE]) => self.app = true, // Weather, Reminders
++            _ => self.blocked = true,
++        }
++    }
++
++    fn confirmed(&self) -> bool {
++        self.home && self.app && !self.blocked
++    }
++}
++
++pub(super) fn navigable() -> bool {
++    let mut stack = PhonePages::default();
++    let laid = LAYS.load(Ordering::Acquire);
++    if laid == 0 || !is(laid, LAID) {
++        return false;
++    }
++    let blocked = visit(laid, &[wide::EACH, wide::EACH], true, &mut |page| {
++        stack.see(title::read::<u64>(page + ID).map(halves));
++        stack.blocked
++    });
++    !blocked && stack.confirmed()
++}
++
++#[test]
++fn a_known_page_needs_its_home_and_no_unknown_overlay() {
++    let mut stack = PhonePages::default();
++    stack.see(Some([0x14EA_8852, PHONE]));
++    assert!(!stack.confirmed());
++    stack.see(Some([HOME, PHONE]));
++    stack.see(Some([0x3D00_F793, PHONE]));
++    assert!(stack.confirmed());
++    for extra in [None, Some([0x14EA_8852, 0]), Some([0, PHONE]), Some(halves(camera::PAGE))] {
++        let mut bad = PhonePages::default();
++        bad.see(Some([HOME, PHONE]));
++        assert!(!bad.confirmed());
++        bad.see(extra);
++        bad.see(Some([0x3D00_F793, PHONE]));
++        assert!(!bad.confirmed());
++    }
++}
++
++#[test]
++fn settings_and_whatup_are_separate_from_an_options_dialog() {
++    for app in [0xA5BA_55AA, 0x03F1_ED4E, 0x92C7_20BB, 0x5AA2_157B, 0xC978_CB5D] {
++        let mut stack = PhonePages::default();
++        stack.see(Some([HOME, PHONE]));
++        stack.see(Some([app, PHONE]));
++        assert!(stack.confirmed());
++        stack.see(Some([0x07D1_BE75, PHONE]));
++        assert!(!stack.confirmed());
++    }
++}
++
+ /// Whether the player can choose one of the title's own backgrounds now.
+ pub(super) fn wallpapers() -> bool {
+     up(&mut |page| is(page, WALLPAPERS))
+@@ -394,24 +465,32 @@ fn put(
+ /// Whether `found` says so of an element on the `way` down from the one `at`; it is asked until it
+ /// does.
+ fn any(at: u64, way: &[u8], found: &mut dyn FnMut(u64) -> bool) -> bool {
++    visit(at, way, false, found)
++}
++
++// Layout searches skip unreadable branches as before. When checking for
++// blocking overlays a partial tree must instead count as a match.
++fn visit(at: u64, way: &[u8], on_error: bool, found: &mut dyn FnMut(u64) -> bool) -> bool {
+     let Some((&step, way)) = way.split_first() else {
+         return found(at);
+     };
+     let Some([count, low, high]) = title::read::<[u32; 3]>(at + HOLDS) else {
+-        return false;
++        return on_error;
+     };
+     let held = u64::from(high) << 32 | u64::from(low);
+     if count > TOO_MANY {
+-        return false;
++        return on_error;
+     }
+-    let steps = if step == wide::EACH {
++    let mut steps = if step == wide::EACH {
+         0..count
+     } else {
+         let step = u32::from(step);
+         step..count.min(step + 1)
+     };
+-    steps
+-        .filter_map(|step| title::read::<u64>(held + 8 * u64::from(step)))
+-        .filter(|&at| at != 0)
+-        .any(|at| any(at, way, found))
++    steps.any(|step| {
++        let Some(child) = title::read::<u64>(held + 8 * u64::from(step)) else {
++            return on_error;
++        };
++        child != 0 && visit(child, way, on_error, found)
++    })
+ }
 diff --git i/crates/pengvin-runtime/src/phone/screen.rs w/crates/pengvin-runtime/src/phone/screen.rs
 index 47be5419..6a374f26 100644
 --- i/crates/pengvin-runtime/src/phone/screen.rs

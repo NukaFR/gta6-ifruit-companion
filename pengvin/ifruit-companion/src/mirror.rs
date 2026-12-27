@@ -320,6 +320,15 @@ pub(super) struct Listener {
 }
 
 impl Paint {
+    /// Read-only query on the game script thread. Older helpers do not
+    /// recognize this empty destination and cannot supply the exact reply.
+    pub fn native_page(&self) -> bool {
+        const PAGE: u64 = 0x4946_4150_5000_0001;
+        self.extra
+            .get()
+            .is_some_and(|f| f(0, 0, PAGE, 0, 253) == PAGE)
+    }
+
     // The previous picture may have been replaced by the press itself.
     // Only accept a cue within one registered app, or Back on its exit.
     // Older helpers reject this reserved query without invoking the app.
@@ -866,6 +875,27 @@ mod tests {
         ] {
             assert!(!route.landscape(), "{route:?}");
         }
+    }
+
+    #[test]
+    fn native_page_requires_the_read_only_query_reply() {
+        extern "C" fn legacy(_: u64, _: u32, _: u64, _: u64, _: u8) -> u64 {
+            1
+        }
+        extern "C" fn current(screen: u64, id: u32, stamp: u64, ticket: u64, op: u8) -> u64 {
+            if (screen, id, stamp, ticket, op) == (0, 0, 0x4946_4150_5000_0001, 0, 253) {
+                stamp
+            } else {
+                0
+            }
+        }
+        let paint = Paint::default();
+        assert!(!paint.native_page());
+        paint.extra.set(legacy).unwrap();
+        assert!(!paint.native_page());
+        let paint = Paint::default();
+        paint.extra.set(current).unwrap();
+        assert!(paint.native_page());
     }
 
     #[test]
