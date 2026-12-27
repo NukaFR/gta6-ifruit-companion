@@ -30,6 +30,29 @@ Use `registration.id()` for the standard phone methods, including `mark`, `close
 3. Handle `fn tap(&self, revision: u64, x: u32, y: u32)` on the title’s script thread. Compare the revision with the current successfully painted layout under the same lock used for physical input. Ignore stale taps, hidden or disabled targets, and taps outside the controls. Coordinates are already in the logical orientation of your image. Apply the same checks and confirmations as for physical input.
 4. Keep callbacks brief. Give local controls priority, keep Back and navigation in `App::press`, and mark the layout inactive in `closed`. Returning false for a Back press lets PengVIn close the app. Never translate missed taps into title input.
 
-With a live WebSocket connection, Android waits for the same app to publish a new layout on the same screen and in the same orientation before vibrating. Only the handset that sent the touch gets this feedback. A new layout within 250 ms of a dispatched gesture can trigger a tick, so avoid advancing the revision for idle repaints.
+With a live WebSocket connection, Android waits for the same app to publish a new layout on the same screen and in the same orientation before vibrating. A recent Back action can also be confirmed by returning directly to the native home screen. Only the handset that sent the touch gets this feedback. A new layout within 250 ms of a dispatched gesture can trigger a tick, so avoid advancing the revision for idle repaints.
+
+## Give a painted Back button the right sound
+
+By default a successful tap sounds like Select. To distinguish Back, paging and selection, copy [ifruit_phone.rs](ifruit_phone.rs) alongside `ifruit_app.rs`. In `TouchApp::tap`, use the same hit test that handles the control. Report its result before painting the next layout.
+
+```rust
+use ifruit_phone::{Provider, TapTarget};
+static PHONE: Provider = Provider::new();
+
+// Inside tap, with your current registration and locked view.
+PHONE.registered_tap(registration.id(), x, y, || {
+    if !view.open || revision != view.revision {
+        return None;
+    }
+    if view.back_contains(x, y) {
+        return view.go_back().then_some(TapTarget::Back);
+    }
+    view.select_at(x, y).then_some(TapTarget::Select)
+});
+// Paint only when the layout changed.
+```
+
+Use `TapTarget::Move` for paging arrows or a changed highlight. Return `None` for disabled controls, stale layouts and misses. Pass the exact logical pixels received in the callback, including in landscape. The companion checks the app and pixel, accepts the result only once and still waits for a new layout. The handler runs once even when the companion is absent or too old to interpret the result. Keep physical input in the ordinary app callbacks.
 
 The private descriptor keeps the standard `PhoneApp` prefix and appends a version tag, tap callback and synchronous paint binding. A stock host copies its known prefix. Only the helper recognizes the exact extended descriptor. Recheck this integration when upgrading to an SDK that changes the descriptor size.

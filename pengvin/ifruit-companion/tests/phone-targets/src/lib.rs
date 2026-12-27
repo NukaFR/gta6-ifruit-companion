@@ -1,6 +1,11 @@
 //! Independent postcard viewer. All activity is confined to this phone tile.
 #[path = "../../../sdk/ifruit_app.rs"]
 mod ifruit_app;
+#[allow(dead_code)]
+#[path = "../../../sdk/ifruit_phone.rs"]
+mod ifruit_phone;
+use ifruit_phone::TapTarget;
+static PHONE: ifruit_phone::Provider = ifruit_phone::Provider::new();
 mod picture;
 
 use pengvin_mod::phone::{
@@ -42,16 +47,20 @@ impl View {
         self.revision += 1;
     }
 
-    fn tap(&mut self, revision: u64, x: usize, y: usize) {
+    fn tap(&mut self, revision: u64, x: usize, y: usize) -> Option<TapTarget> {
         if !self.open || self.revision != revision {
-            return;
+            return None;
         }
         if self.detail {
-            if self.back().contains(x, y) {
-                self.key(PRESS_BACK);
+            if !self.back().contains(x, y) {
+                return None;
             }
-        } else if let Some(i) = (0..LOCKED).find(|&i| self.card(i).contains(x, y)) {
+            self.key(PRESS_BACK);
+            Some(TapTarget::Back)
+        } else {
+            let i = (0..LOCKED).find(|&i| self.card(i).contains(x, y))?;
             self.choose(i);
+            Some(TapTarget::Select)
         }
     }
 
@@ -142,7 +151,12 @@ impl App for Targets {
 
 impl ifruit_app::TouchApp for Targets {
     fn tap(&self, revision: u64, x: u32, y: u32) {
-        self.update("tap", |v| v.tap(revision, x as usize, y as usize));
+        let Some(app) = self.registration.get() else {
+            return;
+        };
+        self.update("tap", |v| {
+            PHONE.registered_tap(app.id(), x, y, || v.tap(revision, x as usize, y as usize));
+        });
     }
 }
 

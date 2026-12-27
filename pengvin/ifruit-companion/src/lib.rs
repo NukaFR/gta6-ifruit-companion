@@ -1599,7 +1599,7 @@ impl NativeMod for Companion {
                 app, screen, stamp, ..
             } = route
             {
-                let action = handset.poll_provider(id, !enabled, now);
+                let action = handset.poll_registered(id, app, !enabled, now);
                 drop(handset);
                 if action != 0 && !self.capture.paint.send(screen, app, stamp, action) {
                     self.bridge

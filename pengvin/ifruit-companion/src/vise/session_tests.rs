@@ -880,6 +880,41 @@ fn provider_repainting_after_a_tap_drops_new_input_but_keeps_the_receipt() {
 }
 
 #[test]
+fn registered_hits_expire_and_never_override_the_next_command() {
+    let mut s = Session::default();
+    let now = Instant::now();
+    let start = |s: &mut Session, generation, side| {
+        s.refresh_provider(Some((generation, side)), now);
+        for down in [true, false] {
+            s.touch(Some((1., 1., down)), None);
+        }
+        assert_eq!(s.poll_registered(generation, 3, false, now) & 255, 1);
+        let point = if side { 1023 << 32 } else { (511 << 32) | 1023 };
+        let ticket = s.claim_registered(3, point, now);
+        assert_ne!(ticket, 0);
+        assert_eq!(s.claim_registered(3, point, now), 0);
+        ticket
+    };
+    let old = start(&mut s, 1, false);
+    let late = now + Duration::from_millis(251);
+    assert!(!s.resolve_registered(3, old, Some(Cue::Back), late));
+    assert_eq!(s.provider_cue(1, late), None);
+
+    let ticket = start(&mut s, 2, true);
+    assert!(s.buttons(&[key(0x0d)], false));
+    let later = now + Duration::from_millis(50);
+    assert_eq!(s.poll_registered(2, 3, false, later), 7);
+    assert!(!s.resolve_registered(3, ticket, Some(Cue::Back), later));
+    assert_eq!(s.provider_cue(2, later), Some(Cue::Select));
+    assert_eq!(s.claim_registered(3, 1023 << 32, later), 0);
+
+    let rejected = start(&mut s, 3, false);
+    s.reject_feedback(3);
+    assert!(!s.resolve_registered(3, rejected, Some(Cue::Back), now));
+    assert_eq!(s.provider_cue(3, now), None);
+}
+
+#[test]
 fn rejected_held_or_cancelled_provider_actions_have_no_sound() {
     let mut s = Session::default();
     let now = Instant::now();

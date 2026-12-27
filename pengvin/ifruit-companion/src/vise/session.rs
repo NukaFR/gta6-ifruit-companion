@@ -135,6 +135,9 @@ pub(crate) struct Session {
     // Unlike the per-page action sequence, tickets survive page resets.
     hit_ticket: u64,
     awaiting_hit: bool,
+    // Only the renderer-dispatched app and exact logical pixel can
+    // classify a registered tap. No coordinates leave the process.
+    registered_tap: Option<(u32, u64)>,
     scroll_pending: bool,
 }
 impl Session {
@@ -169,6 +172,7 @@ impl Session {
         self.clear_pending();
     }
     fn discard_hit(&mut self) {
+        self.registered_tap = None;
         if self.awaiting_hit {
             self.awaiting_hit = false;
             self.feedback = None;
@@ -352,6 +356,7 @@ impl Session {
     }
     pub(crate) fn reject_feedback(&mut self, generation: u64) {
         if self.provider.is_some_and(|(id, _)| id == generation) {
+            self.discard_hit();
             self.feedback = None;
         }
     }
@@ -768,6 +773,59 @@ impl Session {
         self.deadline = provider.map(|_| now + TIMEOUT);
     }
 
+    pub(crate) fn poll_registered(
+        &mut self,
+        generation: u64,
+        app: u32,
+        blocked: bool,
+        now: Instant,
+    ) -> u64 {
+        let action = self.poll_provider(generation, blocked, now);
+        if action & 255 == 1 {
+            // Match PengVIn's touch_app conversion, including the far edge.
+            let pixel =
+                |shift: u32, size: u64| (((action >> shift) & 65535) * size / 65535).min(size - 1);
+            let (x, y) = (pixel(8, 512), pixel(24, 1024));
+            let (x, y) = if self.provider.is_some_and(|(_, side)| side) {
+                (y, 511 - x)
+            } else {
+                (x, y)
+            };
+            self.registered_tap = Some((app, x << 32 | y));
+        }
+        action
+    }
+
+    fn begin_hit(&mut self) -> u64 {
+        self.hit_ticket = self.hit_ticket % 0x7f_ffff + 1;
+        self.awaiting_hit = true;
+        self.hit_ticket
+    }
+
+    pub(crate) fn claim_registered(&mut self, app: u32, point: u64, now: Instant) -> u64 {
+        if self.awaiting_hit
+            || self.registered_tap != Some((app, point))
+            || self.recent_cue(now) != Some(Cue::Select)
+        {
+            return 0;
+        }
+        self.begin_hit()
+    }
+
+    pub(crate) fn resolve_registered(
+        &mut self,
+        app: u32,
+        ticket: u64,
+        cue: Option<Cue>,
+        now: Instant,
+    ) -> bool {
+        let Some((generation, _)) = self.provider else {
+            return false;
+        };
+        self.registered_tap.is_some_and(|(id, _)| id == app)
+            && self.resolve_hit(generation, ticket, cue, now)
+    }
+
     // Command 5 reserves bits 40..62 for a one-shot ticket. Until the
     // provider identifies its target even a new page cannot confirm a tap.
     pub(crate) fn poll_with_hits(&mut self, generation: u64, blocked: bool, now: Instant) -> u64 {
@@ -775,9 +833,7 @@ impl Session {
         if action & 255 != 1 {
             return action;
         }
-        self.hit_ticket = self.hit_ticket % 0x7f_ffff + 1;
-        self.awaiting_hit = true;
-        action | (self.hit_ticket << 40)
+        action | (self.begin_hit() << 40)
     }
 
     pub(crate) fn resolve_hit(
@@ -793,6 +849,7 @@ impl Session {
         {
             return false;
         }
+        self.registered_tap = None;
         self.awaiting_hit = false;
         let valid = self.recent_cue(now) == Some(Cue::Select);
         self.feedback = if valid { cue } else { None };
@@ -803,7 +860,11 @@ impl Session {
         if self.provider.is_none_or(|(id, _)| id != generation) {
             return 0;
         }
-        self.discard_hit();
+        // A registered callback can run between frame polls. An idle
+        // renderer poll does not supersede a tap on the script thread.
+        if self.registered_tap.is_none() {
+            self.discard_hit();
+        }
         if self.expired(now) {
             self.cancel();
             return 0;
@@ -852,6 +913,7 @@ impl Session {
             if now.duration_since(queued) > Duration::from_millis(350) {
                 continue;
             }
+            self.discard_hit();
             self.seq = self.seq.wrapping_add(1);
             self.sent = Some(now);
             self.scroll_pending = a.kind == "scroll" && self.owner.is_some();

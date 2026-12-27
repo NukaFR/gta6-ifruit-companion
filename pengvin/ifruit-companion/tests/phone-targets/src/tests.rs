@@ -17,14 +17,14 @@ fn direct_targets_commit_once_and_keep_focus_on_return() {
         let (bx, by) = centers[LOCKED];
         for (i, &(x, y)) in centers[..LOCKED].iter().enumerate() {
             let before = v.revision;
-            v.tap(before, x, y);
+            assert_eq!(v.tap(before, x, y), Some(TapTarget::Select));
             assert!(v.detail && v.revision > before);
             assert_eq!(v.selected, i);
             let detail = v;
-            v.tap(before, bx, by);
-            v.tap(v.revision, x, y);
+            assert_eq!(v.tap(before, bx, by), None);
+            assert_eq!(v.tap(v.revision, x, y), None);
             assert_eq!(v, detail, "stale layout or tap outside Back");
-            v.tap(v.revision, bx, by);
+            assert_eq!(v.tap(v.revision, bx, by), Some(TapTarget::Back));
             assert!(!v.detail && v.revision > detail.revision);
             assert_eq!(v.selected, i);
         }
@@ -46,7 +46,7 @@ fn gaps_corners_locked_and_outside_do_nothing() {
         let mut v = open(side);
         let before = v;
         for (x, y) in points {
-            v.tap(v.revision, x, y);
+            assert_eq!(v.tap(v.revision, x, y), None);
             assert_eq!(v, before);
         }
     }

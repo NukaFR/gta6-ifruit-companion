@@ -364,6 +364,9 @@ impl Bridge {
     ) -> Option<(Cue, Option<u64>)> {
         use crate::mirror::{DIRECT, Route};
         let id = match (previous, next) {
+            // A top-level Back unhandled by the registered app closes it
+            // in the renderer. Only a direct return to the title qualifies.
+            (Route::Direct { stamp, .. }, Route::Native) => DIRECT | stamp,
             (Route::Provider(id), Route::Provider(new)) if predecessor == Some(id) && new != id => {
                 id
             }
@@ -394,7 +397,7 @@ impl Bridge {
         };
         let menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
         let cue = menu.provider_cue(id, now)?;
-        // A provider closing its own surface confirms Back only.
+        // Closing a surface confirms Back only.
         if matches!(next, Route::Native | Route::Protected) && cue != Cue::Back {
             return None;
         }

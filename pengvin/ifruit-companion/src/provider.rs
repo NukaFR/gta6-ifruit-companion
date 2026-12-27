@@ -1,6 +1,6 @@
 //! Opt-in native phone surface. The owner pushes finished pages and pulls
 //! commands. No game callback, foreign buffer, or function pointer is retained.
-use crate::{RGBA_BYTES, mirror::Route, server::Bridge};
+use crate::{RGBA_BYTES, cues::Cue, mirror::Route, server::Bridge};
 use std::{
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
@@ -223,7 +223,6 @@ impl Surface {
         if o.id != id || !o.submitted || self.conflict_until.is_some() {
             return 0;
         }
-        use crate::cues::Cue;
         let ready = bridge.menu_ready();
         let mut menu = bridge.handset.lock().unwrap_or_else(|e| e.into_inner());
         let blocked = !ready || o.revision != revision;
@@ -232,17 +231,21 @@ impl Surface {
             5 => menu.poll_with_hits(self.generation, blocked, now),
             // For replies the revision slot carries the tap ticket.
             6..=9 => {
-                let cue = match command {
-                    6 => Some(Cue::Select),
-                    7 => Some(Cue::Back),
-                    8 => Some(Cue::Move),
-                    _ => None,
-                };
+                let cue = hit_cue(command);
                 let valid = menu.resolve_hit(self.generation, revision, cue.filter(|_| ready), now);
                 u64::from(valid && ready)
             }
             _ => 0,
         }
+    }
+}
+
+fn hit_cue(command: u32) -> Option<Cue> {
+    match command {
+        6 | 11 => Some(Cue::Select),
+        7 | 12 => Some(Cue::Back),
+        8 | 13 => Some(Cue::Move),
+        _ => None,
     }
 }
 
@@ -277,6 +280,27 @@ pub unsafe extern "C" fn ifruit_phone_v1(
                     Instant::now(),
                 )
             }));
+        }
+        if (10..=14).contains(&command) && pixels.is_null() && len == 0 {
+            // An SDK callback may classify a dispatched tap but cannot
+            // acquire a surface, generate input, or play a sound itself.
+            let Ok(app) = u32::try_from(id) else {
+                return 0;
+            };
+            let ready = bridge.menu_ready();
+            let Ok(mut menu) = bridge.handset.lock() else {
+                return 0;
+            };
+            let now = Instant::now();
+            if command == 10 {
+                return if ready {
+                    menu.claim_registered(app, revision, now)
+                } else {
+                    0
+                };
+            }
+            let cue = hit_cue(command).filter(|_| ready);
+            return u64::from(menu.resolve_registered(app, revision, cue, now) && ready);
         }
         let Ok(mut surface) = bridge.surface.lock() else {
             return 0;
@@ -544,6 +568,80 @@ mod tests {
         );
         assert_eq!(p.poll_with_hits(1, false, |_, _| None), None);
         assert_eq!(p.poll_with_hits(1, true, |_, _| panic!()), None);
+        let mut called = 0;
+        p.registered_tap(4, 11, 22, || {
+            called += 1;
+            Some(TapTarget::Back)
+        });
+        assert_eq!(called, 1);
+    }
+
+    // Exercise the actual callback ABI while this test owns the global bridge.
+    fn registered_receipts(b: &Bridge, p: &'static Provider) {
+        use crate::{cues::Cue, mirror::DIRECT};
+        use std::sync::atomic::Ordering;
+        let lock = || b.handset.lock().unwrap();
+        let app = 71;
+        let start = |stamp, landscape| {
+            let generation = DIRECT | stamp;
+            b.switch_route(Route::Direct {
+                app,
+                screen: 9,
+                stamp,
+                landscape,
+                ticket: 0,
+            });
+            let mut menu = lock();
+            let now = Instant::now();
+            menu.refresh_provider(Some((generation, landscape)), now);
+            for down in [true, false] {
+                menu.touch(Some((0.2, 0.6, down)), None);
+            }
+            assert_eq!(menu.poll_registered(generation, app, false, now) & 255, 1);
+            generation
+        };
+        let cue = |id| lock().provider_cue(id, Instant::now());
+        let mut sounds = b.sounds.subscribe();
+        for (stamp, side, target, expected) in [
+            (2, false, Some(TapTarget::Back), Some(Cue::Back)),
+            (3, true, Some(TapTarget::Move), Some(Cue::Move)),
+            (4, true, Some(TapTarget::Select), Some(Cue::Select)),
+            (5, false, None, None),
+        ] {
+            let id = start(stamp, side);
+            let (x, y) = if side { (614, 409) } else { (102, 614) };
+            p.registered_tap(app + 1, x, y, || None);
+            p.registered_tap(app, x + 1, y, || None);
+            assert_eq!(cue(id), Some(Cue::Select)); // ordinary legacy feedback
+            let mut calls = 0;
+            p.registered_tap(app, x, y, || {
+                calls += 1;
+                assert_eq!(cue(id), None);
+                assert_eq!(lock().poll_registered(id, app, false, Instant::now()), 0);
+                target
+            });
+            assert_eq!(calls, 1);
+            p.registered_tap(app, x, y, || Some(TapTarget::Move));
+            assert_eq!(cue(id), expected);
+            assert!(
+                sounds.try_recv().is_err(),
+                "a label alone never plays audio"
+            );
+        }
+        let old = start(6, false);
+        p.registered_tap(app, 102, 614, || {
+            start(7, false);
+            Some(TapTarget::Back)
+        });
+        assert_eq!(cue(old), None);
+        assert_eq!(cue(DIRECT | 7), Some(Cue::Select));
+        p.registered_tap(app, 102, 614, || {
+            b.window_focused.store(false, Ordering::Release);
+            Some(TapTarget::Back)
+        });
+        b.window_focused.store(true, Ordering::Release);
+        assert_eq!(cue(DIRECT | 7), None);
+        assert!(b.surface.lock().unwrap().owner.is_none());
     }
 
     #[test]
@@ -558,6 +656,8 @@ mod tests {
         b.switch_route(Route::Provider(1));
         connect(&b);
         let p = Provider::receiver_for_test(ifruit_phone_v1);
+        registered_receipts(&b, p);
+        b.switch_route(Route::Provider(1));
         let pixels = vec![1; RGBA_BYTES];
         let show = |page| {
             p.show(page, &pixels);

@@ -3122,6 +3122,38 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn registered_exit_only_confirms_a_recent_back_to_the_native_phone() {
+        use crate::{cues::Cue, mirror::DIRECT};
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let route = Route::Direct {
+            app: 4,
+            screen: 7,
+            stamp: 21,
+            landscape: false,
+            ticket: 0,
+        };
+        let generation = DIRECT | 21;
+        let now = Instant::now();
+        let lock = || bridge.handset.lock().unwrap();
+        let exit = |to, at| bridge.provider_feedback(route, to, None, at);
+        for (key, action, cue) in [(0x0d, 7, None), (0x1b, 6, Some((Cue::Back, None)))] {
+            bridge.switch_route(route);
+            lock().refresh_provider(Some((generation, false)), now);
+            assert!(lock().buttons(&[Control::Button(key, Duration::from_millis(42))], false));
+            assert_eq!(exit(Route::Native, now), None);
+            assert_eq!(lock().poll_registered(generation, 4, false, now), action);
+            assert_eq!(exit(Route::Protected, now), None);
+            assert_eq!(exit(Route::Overlay, now), None);
+            assert_eq!(exit(Route::Native, now + Duration::from_millis(251)), None);
+            assert_eq!(exit(Route::Native, now), cue);
+            lock().reject_feedback(generation);
+            assert_eq!(exit(Route::Native, now), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn provider_touch_waits_for_a_new_layout_from_the_same_owner() {
         use crate::cues::Cue;
         let direct = |app, screen, stamp, landscape| Route::Direct {
@@ -3170,10 +3202,22 @@ mod tests {
                 assert_eq!(accepted["menu_touch"], true);
             }
             assert!(sounds.try_recv().is_err());
-            assert_eq!(lock().poll_provider(id, false, now) & 255, 1);
+            if registered {
+                assert_eq!(lock().poll_registered(id, 4, false, now) & 255, 1);
+                let ticket = lock().claim_registered(4, (128 << 32) | 573, now);
+                assert_ne!(ticket, 0);
+                assert!(!lock().resolve_registered(5, ticket, Some(Cue::Move), now));
+                assert!(!lock().resolve_registered(4, ticket + 1, Some(Cue::Move), now));
+                assert!(lock().resolve_registered(4, ticket, Some(Cue::Back), now));
+                assert!(!lock().resolve_registered(4, ticket, Some(Cue::Move), now));
+            } else {
+                assert_eq!(lock().poll_provider(id, false, now) & 255, 1);
+            }
+            assert!(sounds.try_recv().is_err());
             let next = |to, prev| bridge.provider_feedback(route(21), to, prev, now);
             assert!(next(route(21), Some(id)).is_none());
-            assert!(next(Route::Native, Some(id)).is_none());
+            // A painted Back button can also exit directly to the grid.
+            assert_eq!(next(Route::Native, Some(id)).is_some(), registered);
             assert!(next(Route::Protected, Some(id)).is_none());
             if registered {
                 for to in [
@@ -3203,7 +3247,7 @@ mod tests {
                 );
             }
             let (cue, socket) = next(route(22), Some(id)).unwrap();
-            assert_eq!(cue, Cue::Select);
+            assert_eq!(cue, if registered { Cue::Back } else { Cue::Select });
             bridge.switch_route(route(22));
             assert_eq!(bridge.status_json()["confirm_touch"], false);
             bridge.phone_sound_to(cue, socket);
@@ -3212,7 +3256,10 @@ mod tests {
                 serde_json::from_str::<Value>(&s.sound_message(sound).unwrap()).unwrap()
             };
             assert_eq!(read(&first)["confirmed_touch"], true);
-            assert_eq!(read(&other)["cue"], "select");
+            assert_eq!(
+                read(&other)["cue"],
+                if registered { "back" } else { "select" }
+            );
             assert!(read(&other).get("confirmed_touch").is_none());
             assert!(sounds.try_recv().is_err());
             assert!(next(route(22), Some(id)).is_none());

@@ -64,6 +64,36 @@ impl Provider {
         unsafe { exchange(id as usize, action, std::ptr::null(), 0, 4) == 1 }
     }
 
+    /// Run the registered app's tap handler exactly once. Report the result
+    /// before repainting. Input stays local even without a companion.
+    #[allow(dead_code)]
+    pub fn registered_tap(
+        &'static self,
+        app: u32,
+        x: u32,
+        y: u32,
+        handle: impl FnOnce() -> Option<TapTarget>,
+    ) {
+        let Some(exchange) = self.0.get_or_init(find_receiver) else {
+            handle();
+            return;
+        };
+        // SAFETY: commands 10..14 exchange integers only. Older receivers
+        // return zero. The companion holds no locks while the handler runs.
+        let point = (u64::from(x) << 32) | u64::from(y);
+        let ticket = unsafe { exchange(app as usize, point, std::ptr::null(), 0, 10) };
+        let target = handle();
+        if ticket != 0 {
+            let command = match target {
+                Some(TapTarget::Select) => 11,
+                Some(TapTarget::Back) => 12,
+                Some(TapTarget::Move) => 13,
+                None => 14,
+            };
+            unsafe { exchange(app as usize, ticket, std::ptr::null(), 0, command) };
+        }
+    }
+
     /// Call every frame while displaying your own 512 x 1024 RGBA8 phone page.
     /// Use a strictly increasing nonzero revision on every change of image, controls or owner.
     pub fn show(&'static self, revision: u64, rgba: &[u8]) {
