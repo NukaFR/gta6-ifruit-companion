@@ -101,6 +101,11 @@ local function report_call(call, phase)
     local t = remote_time()
     if phase ~= "closed" and (live_call ~= call or not t) then return end
     local same = owner == remote.owner and phase == remote.phase
+    -- A bus event can land just after poll_keys. Measure consecutive
+    -- polls of this phase only, so one hitch cannot extend a tap.
+    local step = if same then t - remote.poll else 0
+    remote.wait = math.clamp(math.min(step, remote.step or 0) * 2, 0.1, 0.25)
+    remote.poll, remote.step = t, step
     if same and t - remote.at < 0.4 then return end
     if phase == "closed" or not owns_call(owner, phase) then
         remote.retired = owner
@@ -115,13 +120,15 @@ local function report_call(call, phase)
     emit("ifruit:call_v1", {owner=owner, phase=phase, name=call.name, revision=remote.revision})
 end
 
-local function matches_call(p, t)
+local function same_call(p)
     local call = live_call
-    if not remote.token or not remote.owner or not t or type(p) ~= "table"
-        or not call or call.direction ~= "in" or call.native_call ~= remote.owner
-        or p.owner ~= remote.owner or call.phase ~= remote.phase or p.phase ~= remote.phase then
-        return false
-    end
+    return remote.token and remote.owner and type(p) == "table"
+        and call and call.direction == "in" and call.native_call == remote.owner
+        and p.owner == remote.owner and call.phase == remote.phase and p.phase == remote.phase
+end
+
+local function matches_call(p, t)
+    if not t or not same_call(p) then return false end
     local age = t - remote.at
     return age >= 0 and age <= 0.5 and (p.revision == remote.revision
         or (age <= 0.1 and remote.previous ~= nil and p.revision == remote.previous))
@@ -133,7 +140,10 @@ local function request_call(p)
     if not matches_call(p, t) then return end
     if (p.phase == "ringing" and (p.action == "answer" or p.action == "decline"))
         or (p.phase == "connected" and p.action == "hangup") then
-        remote.pending = {owner=p.owner, phase=p.phase, revision=p.revision, action=p.action, at=t}
+        -- matches_call has already checked the wire revision, including
+        -- its 100 ms handover grace. Bind to this exact poll's heartbeat.
+        remote.pending = {owner=p.owner, phase=p.phase, revision=remote.revision, action=p.action,
+            at=t, budget=remote.wait}
     end
 end
 
@@ -175,7 +185,10 @@ local function native_call_show(call: CallState, rec: ContactRec?)"#,
             remote.pending = nil
             if pending then
                 local t = remote_time()
-                if matches_call(pending, t) and t >= pending.at and t - pending.at <= 0.1 then
+                -- At the next poll check the tap age and the native call
+                -- itself. The previous report may now be due for renewal.
+                if t and pending.revision == remote.revision and same_call(pending)
+                    and t >= pending.at and t - pending.at <= pending.budget then
                     if not owns_call(pending.owner, pending.phase) then report_call(call, "closed")
                     elseif pending.action == "answer" then connect_call(call)
                     else end_call(pending.action) end
@@ -422,6 +435,48 @@ assert(contact:call_incoming({timeout_ms=50, missed_text=false}))
 command(last("ringing"), "answer")
 tick(0.06)
 last("closed") -- the original timeout wins over a queued tap
+assert(contact:call_info() == nil)
+
+-- At 6 FPS the bus can deliver a tap just after poll_keys renewed
+-- the same call. It still belongs to the next physical-input poll.
+local function slow_call()
+    assert(contact:call_incoming())
+    local first = last("ringing")
+    tick(0.15)
+    tick(0.15)
+    tick(0.15)
+    assert(last("ringing") ~= first)
+    return first
+end
+local previous = slow_call()
+command(previous, "answer")
+tick(0.16)
+assert(contact:call_info().phase == "connected", "lost answer across a slow frame")
+-- The heartbeat was fresh on arrival (316 ms), but its age at
+-- the next input poll is 501 ms. Recheck the live native session.
+tick(0.16)
+tick(0.156)
+command(last("connected"), "hangup")
+tick(0.185)
+assert(contact:call_info() == nil, "lost hangup at heartbeat boundary")
+last("closed")
+previous = slow_call()
+clock += 0.11
+command(previous, "answer") -- too late on arrival, even at low FPS
+tick(0.14)
+assert(contact:call_info().phase == "ringing")
+command(last("ringing"), "decline")
+tick(0.16)
+last("closed")
+slow_call()
+command(last("ringing"), "answer")
+tick(0.26) -- a stalled game must still discard the pending command
+assert(contact:call_info().phase == "ringing" and contact:decline())
+slow_call()
+command(last("ringing"), "answer")
+pad = "B"
+tick(0.16)
+last("closed")
 assert(contact:call_info() == nil)
 
 -- A different script can replace the one native slot without reporting
