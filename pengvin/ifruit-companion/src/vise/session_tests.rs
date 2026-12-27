@@ -1092,6 +1092,10 @@ fn action_receipts_allow_two_slow_frames_only_while_the_same_page_is_live() {
 }
 
 fn slow_page() -> (Session, Page, Instant) {
+    slow_page_after(PROBE)
+}
+
+fn slow_page_after(interval: Duration) -> (Session, Page, Instant) {
     let mut s = Session::default();
     let start = Instant::now();
     let poll = |s: &mut Session, at| {
@@ -1104,8 +1108,136 @@ fn slow_page() -> (Session, Page, Instant) {
     };
     let first = poll(&mut s, start);
     assert!(s.acknowledge(first, start));
-    let pending = poll(&mut s, start + PROBE);
+    let pending = poll(&mut s, start + interval);
     (s, pending, start)
+}
+
+#[test]
+fn late_reply_before_tick_replays_slow_frames_without_extending_the_window() {
+    // Milliseconds from the previous page response to the poll, reply and
+    // display check in six observed low-FPS frames. Only the first three
+    // completed both checks in time to keep the original picture.
+    for (poll, reply, tick, keep) in [
+        (397, 484, 485, true),
+        (405, 493, 493, true),
+        (401, 488, 489, true),
+        (410, 485, 791, false),
+        (406, 494, 708, false),
+        (402, 491, 707, false),
+    ] {
+        let (mut s, pending, start) = slow_page_after(Duration::from_millis(poll));
+        let challenge = pending.challenge;
+        assert!(!s.acknowledge(pending, start + Duration::from_millis(reply)));
+        assert!(!s.active());
+        let next = probe(&mut s, SCREEN, start + Duration::from_millis(tick));
+        assert_eq!(next == challenge, keep, "{tick} ms");
+        assert_eq!(s.active(), keep);
+    }
+}
+
+#[test]
+fn late_reply_before_tick_cannot_reuse_an_answered_poll_after_an_older_echo() {
+    let (mut s, pending, start) = slow_page();
+    let reply = |seq| {
+        let mut copy = page(pending.challenge, 1);
+        copy.app = "shop".into();
+        copy.probe_seq = seq;
+        copy
+    };
+    let now = start + PROBE;
+    s.acknowledge(reply(pending.probe_seq), now);
+    s.acknowledge(reply(pending.probe_seq - 1), now);
+    let late = now + TIMEOUT;
+    s.acknowledge(pending, late);
+    s.tick(Some(SCREEN), late);
+    assert!(!s.active() && s.owner.is_none());
+}
+
+#[test]
+fn late_reply_before_tick_keeps_the_picture_only_after_display_validation() {
+    let (mut s, pending, start) = slow_page_after(Duration::from_millis(397));
+    let challenge = pending.challenge;
+    assert!(s.buttons(&[key(0x0d)], false));
+    s.touch(Some((0.4, 0.2, true)), None);
+    // A VISE poll finished 484 ms after its last reply. The game checked
+    // the display one millisecond later. Neither step can replay a gesture.
+    let reply = start + Duration::from_millis(484);
+    assert!(
+        !s.acknowledge(pending, reply),
+        "unchanged picture lost its route"
+    );
+    assert!(!s.active() && s.queue.is_empty() && !s.touching());
+    assert!(!s.buttons(&[key(0x0d)], false));
+    let pump = reply + Duration::from_millis(1);
+    let check = s.viewer_tick(Some(SCREEN), pump, Some(true)).unwrap();
+    assert_eq!(check["kind"], "probe");
+    assert_eq!(check["challenge"], challenge);
+    assert!(check.get("repaint").is_none() && s.active());
+    assert_eq!(s.deadline, Some(reply + TIMEOUT));
+    let point = |down| Some((0.4, 0.2, down));
+    s.touch(point(false), None);
+    assert!(s.tick(Some(SCREEN), pump).is_none());
+    s.touch(point(true), None);
+    s.touch(point(false), None);
+    s.queue.front_mut().unwrap().1 = pump;
+    assert_eq!(s.tick(Some(SCREEN), pump).unwrap()["kind"], "tap");
+    assert!(s.tick(Some(SCREEN), pump).is_none());
+}
+
+#[test]
+fn late_reply_before_tick_needs_both_checks_inside_the_same_window() {
+    for change in [
+        "timeout",
+        "display",
+        "unreadable",
+        "viewer",
+        "answered",
+        "duplicate",
+        "older",
+        "newer",
+        "zero",
+        "revision",
+        "controls",
+        "close",
+        "app",
+        "target",
+    ] {
+        let (mut s, mut pending, start) = slow_page();
+        let challenge = pending.challenge;
+        let late = start + TIMEOUT + PROBE;
+        let mut screen = SCREEN;
+        let mut pump = late + Duration::from_millis(1);
+        let duplicate = |s: &mut Session, now| {
+            let mut copy = page(challenge, 1);
+            copy.app = "shop".into();
+            copy.probe_seq = s.probe_seq;
+            s.acknowledge(copy, now);
+        };
+        match change {
+            "timeout" => pump = start + TIMEOUT + RECHECK,
+            "display" => screen.generation += 1,
+            "unreadable" => screen.readable = false,
+            "viewer" | "duplicate" => {}
+            "answered" => duplicate(&mut s, start + PROBE),
+            "older" => pending.probe_seq -= 1,
+            "newer" => pending.probe_seq += 1,
+            "zero" => pending.probe_seq = 0,
+            "revision" => pending.revision += 1,
+            "controls" => pending.local_only = true,
+            "close" => pending.open = false,
+            "app" => pending.app = "other".into(),
+            "target" => pending.target += 1,
+            _ => unreachable!(),
+        }
+        s.acknowledge(pending, late);
+        if change == "duplicate" {
+            duplicate(&mut s, late);
+        }
+        assert!(!s.active(), "{change}");
+        let current = if change == "viewer" { None } else { Some(true) };
+        s.viewer_tick(Some(screen), pump, current);
+        assert!(!s.active() && s.owner.is_none(), "{change}");
+    }
 }
 
 #[test]

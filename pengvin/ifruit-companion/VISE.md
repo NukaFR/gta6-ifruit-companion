@@ -44,7 +44,7 @@ For menus that share the game’s sprite limit, `phone.recent_probe and phone.re
 
 Only actions marked `true` in `allowed` can reach your menu. Omit `hit` to support just swipes and buttons. A hit test returns an allowed action and optionally an item ID. Leave gaps and disabled rows without a return value. Use the ID to select the visible row through the same validation and confirmation flow as a physical selection. Keep these controls local to the menu and leave shared keyboard and gamepad handlers unchanged.
 
-If the game stalls for 450 ms without a page update, the companion stops accepting input and drops pending gestures. The SDK can keep the same picture if it answers the outstanding check for the same page before the next tick and within another 200 ms. A different menu, revision or control layout needs a fresh picture. Keep calling `step` on each active tick even when the menu has nothing new to draw.
+If the game stalls for 450 ms without a page update, the companion stops accepting input and drops pending gestures. For another 200 ms, the host can keep the picture if the app answers the outstanding check for the same page and the game verifies the same display. These checks can happen in either order. Touch resumes only after both checks and requires a new press. A different menu, revision or control layout needs a fresh picture. Keep calling `step` on each active tick even when the menu has nothing new to draw.
 
 ## Confirming navigation sounds and touch feedback
 

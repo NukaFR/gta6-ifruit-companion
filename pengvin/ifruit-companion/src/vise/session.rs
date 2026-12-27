@@ -10,8 +10,8 @@ use std::{
 
 const PROBE: Duration = Duration::from_millis(95);
 const TIMEOUT: Duration = Duration::from_millis(450);
-// VISE can finish polling just after the host pumps a slow frame. Allow
-// that one in-flight reply to preserve the picture, never to deliver input.
+// On a slow frame the VISE reply and display check can run in either
+// order. The pair may preserve the picture, never queued input.
 const RECHECK: Duration = Duration::from_millis(200);
 const LIMIT: usize = 12;
 const ROW_STEP: f32 = 0.067;
@@ -144,6 +144,12 @@ struct Finger {
     axis: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+enum Recheck {
+    Reply(u32),       // Host saw the same display. Wait for this exact poll.
+    Display(Instant), // VISE answered first. Keep its original timestamp.
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     display: Option<Display>,
@@ -152,7 +158,7 @@ pub(crate) struct Session {
     last_probe: Option<Instant>,
     probe_seq: u32,
     answered: Option<u32>,
-    rechecking: Option<u32>,
+    rechecking: Option<Recheck>,
     repaint_due: bool,
     // The first probe starts a deadline. Only a matching page response may
     // extend it, even if we keep retrying the probe while waiting for a reply.
@@ -491,16 +497,43 @@ impl Session {
     fn within_recheck(&self, now: Instant) -> bool {
         self.deadline.is_some_and(|until| now < until + RECHECK)
     }
+    fn outstanding_poll(&self) -> bool {
+        self.owner.is_some()
+            && !self.conflict
+            && self.answered.is_some_and(|seq| seq != self.probe_seq)
+    }
+    fn begin_recheck(&mut self, waiting: Recheck) {
+        if self.owner.as_ref().is_some_and(|page| page.action_receipts) && !self.scroll_pending {
+            // A hit already sent to a worker may still be confirmed
+            // after the page check. Never requeue or resend the action.
+            self.clear_pending();
+        } else {
+            self.cancel();
+        }
+        // Re-prime the next poll even if the stall ended just after one.
+        self.last_probe = None;
+        self.rechecking = Some(waiting);
+    }
     fn apply_page(&mut self, mut page: Page, now: Instant) {
         // The sequence identifies one poll, not the contents of the page.
         let seq = std::mem::take(&mut page.probe_seq);
-        if self.expired(now)
-            && !(self.rechecking == Some(seq)
-                && self.within_recheck(now)
-                && self.owner.as_ref() == Some(&page))
-        {
-            self.reset();
-            return;
+        if self.expired(now) {
+            if !self.within_recheck(now) || self.owner.as_ref() != Some(&page) {
+                self.reset();
+                return;
+            }
+            match self.rechecking {
+                Some(Recheck::Reply(expected)) if seq == expected => {}
+                None if seq == self.probe_seq && self.outstanding_poll() => {
+                    // No input until the host verifies the attachment too.
+                    self.begin_recheck(Recheck::Display(now));
+                    return;
+                }
+                _ => {
+                    self.reset();
+                    return;
+                }
+            }
         }
         if page.challenge != self.challenge
             || self.display.is_none_or(|d| d.id != page.target)
@@ -535,7 +568,9 @@ impl Session {
             self.repaint_due = true;
             self.owner = Some(page);
         }
-        if seq != 0 {
+        // An older echo cannot turn an answered poll back into an
+        // outstanding one, including across the sequence counter wrap.
+        if seq != 0 && self.answered != Some(self.probe_seq) {
             self.answered = Some(seq);
         }
         self.rechecking = None;
@@ -798,23 +833,18 @@ impl Session {
         if self.expired(now)
             && self.within_recheck(now)
             && self.display == display
-            && self.owner.is_some()
-            && !self.conflict
-            && self.rechecking.is_none()
-            && self.answered.is_some_and(|seq| seq != self.probe_seq)
+            && self.outstanding_poll()
+            && !matches!(self.rechecking, Some(Recheck::Reply(_)))
         {
-            // Keep the deadline expired. Require an exact response before
-            // the next tick, even if another probe goes out in the meantime.
-            if self.owner.as_ref().is_some_and(|page| page.action_receipts) && !self.scroll_pending
-            {
-                // A hit already sent to a worker may still be confirmed
-                // after the page check. Never requeue or resend the action.
-                self.clear_pending();
+            if let Some(Recheck::Display(reply)) = self.rechecking {
+                self.rechecking = None;
+                self.answered = Some(self.probe_seq);
+                self.deadline = Some(reply + TIMEOUT);
             } else {
-                self.cancel();
+                // The reply must arrive before the next tick, even if
+                // another probe goes out in the meantime.
+                self.begin_recheck(Recheck::Reply(self.probe_seq));
             }
-            self.rechecking = Some(self.probe_seq);
-            self.last_probe = None;
         } else if self.provider.is_some() || self.display != display || self.expired(now) {
             self.reset();
             self.display = display;
