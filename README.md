@@ -87,7 +87,7 @@ On PengVIn, open **Apps** to use supported VISE menus, or tap icons on the uprig
 | **Boat Hoes, Trailer Hoes, Help Me (911) and FruitBridge** | Direct row taps, list scrolling, outgoing 911 call effects and launcher navigation. |
 | **Real Garages VI (Sunshine)** | Swipe and Select by default plus Marv's standby text alerts; an [optional touch build](pengvin/ifruit-companion/sdk/README.md#sunshine) adds direct taps. |
 | **PandaMart and Pandakea** | Shows shop pages with the [renderer helper](pengvin/ifruit-companion/README.md#pengvin-renderer-patch); an [optional shop build](pengvin/ifruit-companion/sdk/README.md#pandamart-and-pandakea) adds direct touch and an on-phone catalog index. |
-| **ViceNet** | [Optional PengVIn build](pengvin/ifruit-companion/sdk/README.md#vicenet) for opening conversations and scrolling messages (compose and send with game controls). |
+| **ViceNet** | [Optional PengVIn build](pengvin/ifruit-companion/sdk/README.md#vicenet) for opening and scrolling conversations. Version 2.2.40 also mirrors text previews and message alerts. Compose and send with game controls. |
 | **Registered PengVIn apps** *(e.g. PengTube)* | Direct touch, rotation, app-specific buttons (`X`/`Y`, wheel) and native Android keyboard typing via the [registered app SDK](pengvin/ifruit-companion/sdk/REGISTERED.md). |
 
 > [!NOTE]

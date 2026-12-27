@@ -1,0 +1,258 @@
+diff --git a/ViceNet/companion/ifruit_touch_test.go b/ViceNet/companion/ifruit_touch_test.go
+index 323459c..278a914 100644
+--- a/ViceNet/companion/ifruit_touch_test.go
++++ b/ViceNet/companion/ifruit_touch_test.go
+@@ -289,2 +289,18 @@ func TestIFruitRetireAndReopen(t *testing.T) {
+ 	}
+ }
++
++func TestIFruitMissionRow(t *testing.T) {
++	touchFixture(t)
++	old := questByID
++	t.Cleanup(func() { questByID = old })
++	questByID = map[string]*Quest{"active": {GiverKey: "group:two", Status: QPending}}
++	rev := touchFrame(t, "list")
++	fields := strings.Split(strings.Split(phoneView, "\x1d")[2], "\x1f")
++	if len(fields) != 7 || fields[4] != "Mission" || fields[5] != "0" || fields[6] != "1" {
++		t.Fatalf("mission label and tap flag must coexist: %q", fields)
++	}
++	touchInput(rev, "row", 2)
++	if cur() != pgThread || phoneKey != "group:two" {
++		t.Fatal("tap on a tagged row did not open its conversation")
++	}
++}
+diff --git a/ViceNet/companion/phoneapp.go b/ViceNet/companion/phoneapp.go
+index aca8c56..60c4318 100644
+--- a/ViceNet/companion/phoneapp.go
++++ b/ViceNet/companion/phoneapp.go
+@@ -190,5 +190,5 @@ func phoneViewLocked(now time.Time) string {
+ 				tag = "Mission"
+ 			}
+-			items = append(items, pvItem(pvSel(i == cursor[pgPhone], "c"), c.Name, phoneText(s), fmt.Sprint(c.Unread), tag, "0"))
++			items = append(items, pvItem(pvSel(i == cursor[pgPhone], "c"), c.Name, phoneText(s), fmt.Sprint(c.Unread), tag, "0", b01(contactTap(c.Key))))
+ 		}
+ 		hint = "Up/Down choose · Enter open · Del remove · Backspace close"
+@@ -342,4 +342,7 @@ func phoneViewLocked(now time.Time) string {
+ 	c := C()
+ 	items = append(items, pvItem("g", c.PhoneGlassFoot, c.PhoneGlassCar, c.PhoneGlassFP))
+-	return strings.Join(append([]string{pvItem(title, sub, hint, st, gameClock(), asciiOnly(hRole), b01(hMgr), b01(phoneFromTile))}, items...), "\x1D") // (2.0.65) + the time; (2.1.61) + role, manager
++	head := pvItem(title, sub, hint, st, gameClock(), asciiOnly(hRole), b01(hMgr))
++	body := strings.Join(items, "\x1D")
++	// The native tile detector checks the final field before the first row.
++	return head + "\x1F" + tileRevisionLocked(head, body) + "\x1F" + b01(phoneFromTile) + "\x1D" + body
+ }
+diff --git a/port/vicenet.cpp b/port/vicenet.cpp
+index 36f6af6..231ec37 100644
+--- a/port/vicenet.cpp
++++ b/port/vicenet.cpp
+@@ -13,4 +13,5 @@
+ 
+ #define VICEHOOK_BUILDING 1  // the ViceHook-style functions are ours (on VISE), not imported
++#include "ifruit_touch.hpp"
+ #include "natives.h"
+ #include "vise.h"
+@@ -21,4 +22,5 @@
+ #define VN_VERSION "2.2.40-pengvin.1"
+ 
++extern bool g_pausePage;
+ namespace {
+ 
+@@ -364,4 +366,6 @@ void OnKeyboard(DWORD key, WORD, BYTE scanCode, BOOL, BOOL isWithAlt, BOOL wasDo
+ // ---------------------------------------------------------------- pipe to ViceNet.exe
+ HANDLE g_pipe = INVALID_HANDLE_VALUE;
++ifruit::Gate g_phoneTouch;
++vise_handle_t g_touchSub{};
+ bool g_outsideSeats;  // (2.1.81) companions may use a car's outside seats (the hood, the back): SEATS 1
+ volatile long g_pauseClose;  // (2.1.81) PAUSEPAGE 0 came: the pause menu gets its focus back (pausePageTick)
+@@ -388,4 +392,5 @@ void closePipe(const char* why = nullptr) {
+     }
+     g_pipe = INVALID_HANDLE_VALUE;
++    g_phoneTouch = {};
+     g_inlen = 0;
+     g_pendN = 0;
+@@ -8482,4 +8487,9 @@ uint64_t g_bus; uint64_t g_busSeq; uint64_t g_busNext; bool g_busSeqInit;
+ uint64_t busMagic() { const char* m = "VIPRBUS1"; uint64_t v = 0; for (int i = 7; i >= 0; --i) v = (v << 8) | uint8_t(m[i]); return v; }
+ bool busFind() {
++#if defined(PENGVIN_NATIVE)
++    // The Linux shim has no VIper shared bus or Windows SRW locks. Probing
++    // its Windows addresses can fault the owner before phone polling runs.
++    return false;
++#else
+     if (g_bus) return true;
+     for (uint64_t a : kBusAddr) {
+@@ -8494,4 +8504,5 @@ bool busFind() {
+     }
+     return false;
++#endif
+ }
+ void busName(Out& o, const uint8_t* f, int cap) {
+@@ -8928,11 +8939,18 @@ bool padRead(Pad& p) {
+ // ViceNet.exe. What was held when it opened (the A that chose the icon) counts only once it was let go.
+ volatile bool g_phTile = false;  // the page ViceNet.exe shows was opened from the icon
+-void phonePadTick(uint64_t now) {
++void VISE_CALL onPhoneTouch(void*, vise_str_view_t, vise_str_view_t payload) noexcept {
++    if (g_running && g_phTile && g_capture && g_pipe != INVALID_HANDLE_VALUE && payload.data)
++        g_phoneTouch.submit({payload.data, payload.len}, nowMs());
++}
++
++// Return whether the physical controller had priority, including held keys.
++bool phonePadTick(uint64_t now) {
+     static bool on = false; static int was = 0; static uint64_t rep = 0;
+-    if (!g_phTile || !g_capture || g_pipe == INVALID_HANDLE_VALUE) { on = false; return; }
++    if (!g_phTile || !g_capture || g_pipe == INVALID_HANDLE_VALUE) { on = false; return true; }
+     Pad p{};
+     int b = 0;
+     if (padRead(p)) b = ((p.btn & 1) || p.ly > 16000 ? 1 : 0) | ((p.btn & 2) || p.ly < -16000 ? 2 : 0) | (p.btn & 0x1000 ? 4 : 0) | (p.btn & 0x2000 ? 8 : 0);
+-    if (!on) { on = true; was = b; rep = ~0ull; return; }
++    if (!on) { on = true; was = b; rep = ~0ull; return true; }
++    const bool physical = was || b || p.btn || p.lx > 16000 || p.lx < -16000;
+     int hit = b & ~was;
+     if (hit & 3) rep = now + 420;
+@@ -8945,4 +8963,5 @@ void phonePadTick(uint64_t now) {
+         sendLine();
+     }
++    return physical;
+ }
+ // Push-to-talk on a controller: D-Pad Left twice within 0.42 s starts it, the same again ends it. The
+@@ -9407,4 +9426,10 @@ local tags = {}
+ local tagGroup = {}
+ local smsSaid = false
++-- Mirror only the visible SMS fields. Calls and generic cards have separate semantics.
++local function mirrorText(name, body, audible)
++  if not vise.events or type(vise.events.emit) ~= "function" then return end
++  pcall(vise.events.emit, "ifruit:notice_v1", {id="vicenet", name=name, body=body})
++  if audible then pcall(vise.events.emit, "ifruit:sound_v1", {cue="message"}) end
++end
+ local function run(e)
+   local kind, title, body, secs, ans, pic, req = e[2], e[3], e[4], tonumber(e[5]) or 0, e[6], e[7], e[8] or ""
+@@ -9427,21 +9452,28 @@ local function run(e)
+   local key = picture(pic)
+   local ok, id
++  local smsTitle, smsBody
+   if kind == "sms" or kind == "call" then
+     -- (2.2.6) a text (or a call): GTA VI's own bottom-right phone pill (VISE 0.9.7's VISE::_PHONE_NOTIFY, the
+     -- timed form: picture and duration), with the SMS badge and the phone's notification sound. An older VISE
+     -- without it: the card, as before.
+-    local function cstr(s, cap)
++    local function clipped(s, cap)
+       s = string.sub(tostring(s or ""), 1, cap)
+       s = string.gsub(s, "[\192-\255][\128-\191]*$", function(c) local b = string.byte(c, 1); local need = b >= 240 and 4 or (b >= 224 and 3 or 2); return #c == need and c or "" end)
++      return s
++    end
++    local function cstr(s)
+       local b = buffer.create(#s + 1); buffer.writestring(b, 0, s); return b
+     end
+     local ms = math.floor(math.max(secs, 4) * 1000)
++    local shortTitle, shortBody = clipped(title, 47), clipped(body, 239)
++    if kind == "sms" then smsTitle, smsBody = shortTitle, shortBody end
+     local flags = kind == "call" and 2 or 1
+     local pk = tonumber(key) or 0
+-    local okc, res = pcall(vise.native.call, "VISE::_PHONE_NOTIFY", "u32,buf,buf,buf,u32,u64,u32->u32", 0, cstr(title, 47), cstr(title, 47), cstr(body, 239), flags, pk, ms)
++    local okc, res = pcall(vise.native.call, "VISE::_PHONE_NOTIFY", "u32,buf,buf,buf,u32,u64,u32->u32", 0, cstr(shortTitle), cstr(shortTitle), cstr(shortBody), flags, pk, ms)
+     if (not okc or type(res) ~= "number" or res <= 0) and pk ~= 0 then
+-      okc, res = pcall(vise.native.call, "VISE::_PHONE_NOTIFY", "u32,buf,buf,buf,u32,u64,u32->u32", 0, cstr(title, 47), cstr(title, 47), cstr(body, 239), flags, 0, ms)
++      okc, res = pcall(vise.native.call, "VISE::_PHONE_NOTIFY", "u32,buf,buf,buf,u32,u64,u32->u32", 0, cstr(shortTitle), cstr(shortTitle), cstr(shortBody), flags, 0, ms)
+     end
+     if okc and type(res) == "number" and res > 0 then
++      if smsTitle then mirrorText(smsTitle, smsBody, true) end
+       if req ~= "" then answer(req, 0) end
+       return
+@@ -9475,4 +9507,5 @@ local function run(e)
+     return
+   end
++  if smsTitle and type(id) == "number" and id > 0 then mirrorText(smsTitle, smsBody, false) end
+   if tag ~= nil then tags[tag] = id end
+   if list ~= nil and req ~= "" then
+@@ -9685,4 +9718,6 @@ void appStore(bool phone, const char* s) {
+         const char* e = d; while (*e && *e != 0x1D) ++e;
+         g_phTile = e - d > 2 && e[-1] == '1' && e[-2] == 0x1F;
++        // Only complete pages from the icon can receive companion input.
++        g_phoneTouch.publish(g_phTile && n + 1 < cap ? ifruit::View(d, e - d) : ifruit::View{});
+     }
+     if (phone) { g_app.phLen = uint32_t(n); ++g_app.phSeq; }
+@@ -9728,4 +9763,6 @@ void appWriteScript() {
+     appendS(src, sizeof(src), g_appSession);
+     appendS(src, sizeof(src), "\"\n");
++    appendS(src, sizeof(src), vise_handle_valid(g_touchSub) ?
++            "local touchLinked = true\n" : "local touchLinked = false\n");
+     appendS(src, sizeof(src), R"LUA(
+ local okKit, UI = pcall(require, "ui_kit")
+@@ -9866,8 +9903,15 @@ local function parseView(text)
+   local items = string.split(text, "\29")
+   local head = string.split(items[1], "\31")
+-  local v = { title = head[1] or "", sub = head[2] or "", hint = head[3] or "", status = head[4] or "", clock = head[5] or "", role = head[6] or "", mgr = head[7] == "1", tile = head[8] == "1", items = {}, thread = false }
++  local v = { title = head[1] or "", sub = head[2] or "", hint = head[3] or "", status = head[4] or "", clock = head[5] or "", role = head[6] or "", mgr = head[7] == "1", tile = head[#head] == "1", items = {}, thread = false }
++  if touchLinked and v.tile and #head == 9 and #text < 16383 then
++    local rev, mode = string.match(head[8], "^(%d+):(%a+)$")
++    local n = tonumber(rev)
++    if n and n > 0 and n <= 2147483647 and (mode == "list" or mode == "thread" or mode == "back") then
++      v.rev, v.touchMode = n, mode
++    end
++  end
+   for i = 2, #items do
+     local f = string.split(items[i], "\31")
+-    local it = { k = f[1] or "", a = f[2] or "", b = f[3] or "", c = f[4] or "", role = f[5] or "", mgr = f[6] == "1" }
++    local it = { k = f[1] or "", a = f[2] or "", b = f[3] or "", c = f[4] or "", role = f[5] or "", mgr = f[6] == "1", touchable = f[7] == "1" }
+     if it.k == "i" then v.thread = true end
+     if it.k == "g" then v.glass = it else table.insert(v.items, it) end
+@@ -10688,4 +10732,5 @@ void handleLine(char* line) {
+         if (on || !g_capturePendingUntil || nowMs() > g_capturePendingUntil) g_capture = on;
+         if (on) g_capturePendingUntil = 0;
++        else if (!g_capture) g_phoneTouch = {};
+     } else if (sstarts(cmd, "PREL")) {  // (2.1.39) a partner group learned before: PREL <model> <rel>
+         uint64_t m = uint64_t(parseI(nextField(s)));
+@@ -11509,4 +11554,21 @@ bool ready = false;
+ // no TALK prompt, no menu polling, no lip-sync lines.
+ int32_t g_lastGT = -1; int g_gtSame; bool g_quiet, g_phoneOut; uint64_t g_phoneCheckAt;
++// Never translate touches into title input or mix them with a keyboard or
++// controller action. A stale page is checked again under ViceNet's UI lock.
++void phoneTouchTick(uint32_t beforeKeys, bool physical) {
++    if (!g_phoneTouch.waiting()) return;
++    physical |= beforeKeys != __atomic_load_n(&g_keyHead, __ATOMIC_ACQUIRE);
++    for (int vk = 8; vk < 256 && !physical; ++vk)
++        physical = (GetAsyncKeyState(vk) & 0x8000) != 0;
++    const bool active = g_running && g_phTile && g_capture && !g_pausePage && g_gtSame < 3 &&
++                        g_pipe != INVALID_HANDLE_VALUE && !g_pendN;
++    auto touch = g_phoneTouch.take(nowMs(), active, physical);
++    if (!touch.key) return;
++    Out& o = g_out; o.reset();
++    o.ch('{'); o.key("t"); o.str("phone_touch"); o.ki("rev", touch.rev);
++    o.key("k"); o.str(touch.key); o.ki("row", touch.row); o.ch('}');
++    sendLine();
++}
++
+ void quietSense(uint64_t now) {
+     if (nativeOk(N_GAME_TIMER)) {
+@@ -11877,6 +11939,8 @@ void frameTick() {
+             __atomic_store_n(&g_keyTail, t, __ATOMIC_RELEASE);
+         } else {
++            const auto beforeKeys = __atomic_load_n(&g_keyTail, __ATOMIC_RELAXED);
+             forwardKeys();
+-            phonePadTick(now);
++            const bool pad = phonePadTick(now);
++            phoneTouchTick(beforeKeys, pad);
+             padPttTick(now, g_quiet);
+             ready = worldReady(now);
+@@ -12470,7 +12534,14 @@ extern "C" vise_status_t VISE_CALL vicenet_vise_init(const vise_host_api_v1* hos
+     crumbInit();
+     uiWriteScript();
+-    appWriteScript();
+     vise_status_t st = host->register_tick(host->ctx, onTick, nullptr, &g_tickHandle);
+     if (st != VISE_OK) return st;
++    constexpr size_t size = offsetof(vise_host_api_v1, unsubscribe_event) + sizeof(host->unsubscribe_event);
++    static constexpr char topic[] = "ifruit_vicenet_touch";
++    if (host->abi_minor >= 3 && host->size >= size && host->subscribe_event && host->unsubscribe_event) {
++        vise_handle_t sub{};
++        if (host->subscribe_event(host->ctx, {topic, sizeof(topic) - 1}, onPhoneTouch, nullptr, &sub) == VISE_OK)
++            g_touchSub = sub;
++    }
++    appWriteScript();
+     hostLog("ViceNet " VN_VERSION ": loaded on PengVIn");
+     hostLog(("ViceNet: the companion socket is " + vn::g_companion.socketPath()).c_str());
+@@ -12486,4 +12557,6 @@ extern "C" void VISE_CALL vicenet_vise_shutdown(const vise_host_api_v1* host) {
+     g_crumb[0] = 0;  // (2.1.37) a clean exit: whatever native was last isn't the culprit of anything
+     if (host && vise_handle_valid(g_tickHandle)) host->unregister_tick(host->ctx, g_tickHandle);
++    if (host && vise_handle_valid(g_touchSub)) host->unsubscribe_event(host->ctx, g_touchSub);
++    g_touchSub = {};
+     pauseEntryUnregister(host);
+     closePipe();

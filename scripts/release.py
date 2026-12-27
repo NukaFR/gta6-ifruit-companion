@@ -188,6 +188,7 @@ def verify_pengvin():
             "sdk/LICENSE-Real-Garages-VI-MIT.txt",
             "sdk/build_vicenet.py",
             "sdk/vicenet-2.2.3.patch",
+            "sdk/vicenet-2.2.40.patch",
             "sdk/LICENSE-ViceNet-MIT.txt",
             "relay/ifruit-relay.py",
         ]:

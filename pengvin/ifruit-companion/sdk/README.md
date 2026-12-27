@@ -121,17 +121,27 @@ Use the new folder as the only copy of Real Garages VI in a separate profile wit
 
 ## ViceNet
 
-The [local builder](build_vicenet.py) adds touch to the Messages tile in ViceNet Contributors’ 2.2.3-pengvin.1. Use the [same Linux toolchain and catalog revision](#build-a-separate-copy) as the shops, plus a C++17 compiler and Go 1.24 or later. Keep `build_pandamart.py` alongside the builder. Cache the locked dependencies for `vicenet/Cargo.toml` first. Run these commands from this SDK directory.
+The [local builder](build_vicenet.py) adds touch to the Messages tile in ViceNet Contributors’ 2.2.40-pengvin.1 and 2.2.3-pengvin.1. Use the [same Linux toolchain](#build-a-separate-copy) as the shops, plus a C++17 compiler and Go 1.24 or later. Keep `build_pandamart.py` alongside the builder. Cache the locked dependencies for `vicenet/Cargo.toml` first. Run these commands from this SDK directory.
 
 ```sh
 out=$(mktemp -d)
 python3 build_vicenet.py /path/to/pengvin-community-mods "$out/vicenet"
 ```
 
-The builder applies the [phone changes](vicenet-2.2.3.patch) in a temporary directory, runs the C++, Go and Cargo checks offline and writes a new, disabled mod. It leaves installed files, settings and saves alone. On PengVIn this build uses ViceNet’s existing fallback for an absent Windows VIper bus. The Linux port lacks the shared locks needed to read that bus safely.
+The builder prefers 2.2.40 at catalog commit `0f156c3220d27042a2ae5715fb738388c809773a`. If that commit is absent, it looks for 2.2.3 at `4ced2f32e4d3044ca9ed493adc45b6b7fe4311a1`. Pass `--version 2.2.40` or `--version 2.2.3` to require one version. Have the selected commit and all its ViceNet, SDK and VISE bridge files available locally. A missing file or failed check stops the build.
+
+The builder applies the [shared changes](vicenet-2.2.3.patch) and the matching [2.2.40 changes](vicenet-2.2.40.patch) when needed in a temporary directory, runs the C++, Go and Cargo checks offline and writes a new, disabled mod. It leaves installed files, settings and saves alone. On PengVIn this build uses ViceNet’s existing fallback for an absent Windows VIper bus. The Linux port lacks the shared locks needed to read that bus safely.
 
 Use the new folder as the only copy of ViceNet in a separate profile with VISE and iFruit Companion. Enable ViceNet there and restart the title. Running ViceNet still uses its own launcher, network permissions and settings. See the generated folder’s README for its model and account options. The builder copies the [ViceNet MIT notice](LICENSE-ViceNet-MIT.txt) from the SDK into the new mod folder. Keep it with the patched sources.
 
 - Tap **Apps** and **ViceNet**. Tap an existing conversation to open it. ViceNet can mark the conversation as read.
+- In 2.2.40, **Mission** labels stay visible. When the game accepts a text through its phone notification API, the paired phone gets the same short preview and one message cue. A successful fallback card supplies a silent preview. Loading old messages, failed notifications and calls send no text alerts.
 - Swipe vertically to change the highlighted conversation or scroll a thread. Use **Back** to return to the list, then again to close it.
 - Use ViceNet’s usual controls to compose, send, create groups and add or remove contacts. A tap on the draft or a blank area never presses Enter. Touch yields to local input and only acts on the current phone page.
+
+From the source checkout, replay the 2.2.40 phone screen and notifications with synthetic data. Run from this SDK directory with the Luau CLI and the pinned catalog available.
+
+```sh
+IFRUIT_VICENET_CATALOG=/path/to/pengvin-community-mods IFRUIT_LUAU=/path/to/luau \
+    python3 ../tests/test_vicenet_scripts.py
+```

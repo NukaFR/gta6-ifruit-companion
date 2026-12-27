@@ -41,7 +41,7 @@ class ViceNetBuilder(unittest.TestCase):
         self.diff.write_text("--- a/scripts/lib/vicenet_phone_screen.luau\n"
                              "+++ b/scripts/lib/vicenet_phone_screen.luau\n"
                              "@@ -1 +1 @@\n-stock\n+drawn rows\n")
-        for key in ("SDK", "COMMIT", "PINNED"):
+        for key in ("SDK", "COMMIT", "PINNED", "CURRENT_COMMIT", "CURRENT_PINNED"):
             mock = patch.object(builder, key, getattr(builder, key))
             mock.start()
             self.addCleanup(mock.stop)
@@ -156,6 +156,29 @@ class ViceNetBuilder(unittest.TestCase):
         for path in ("ViceNet/settings.json", "ViceNet/vicenet-linux", "port", "target",
                      "third_party/modmee/adult_tables.inc"):
             self.assertFalse((self.out / path).exists())
+
+    def test_current_uses_shared_files_and_version_specific_patch(self):
+        self.assertEqual(builder.select_version(self.repo, "auto"), "2.2.3")
+        builder.CURRENT_COMMIT = builder.COMMIT
+        builder.CURRENT_PINNED = builder.PINNED
+        self.assertEqual(builder.select_version(self.repo, "2.2.3"), "2.2.3")
+        with self.diff.open("a") as f:
+            for path in ("port/vicenet.cpp", "ViceNet/companion/phoneapp.go"):
+                f.write(f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-legacy only\n+wrong\n")
+        self.diff.with_name("vicenet-2.2.40.patch").write_text(
+            "--- a/ViceNet/companion/ifruit_touch_test.go\n"
+            "+++ b/ViceNet/companion/ifruit_touch_test.go\n@@ -1 +1 @@\n-stock\n+mission\n")
+        self.assertEqual(builder.build(self.repo, self.out), "2.2.40")
+        self.assertEqual((self.out / "ViceNet/companion/ifruit_touch_test.go").read_text(), "mission\n")
+
+    def test_bad_current_pin_does_not_fall_back_to_legacy(self):
+        builder.CURRENT_COMMIT = builder.COMMIT
+        builder.CURRENT_PINNED = {**builder.PINNED, "vise-bridge": "0" * 40}
+        with self.assertRaisesRegex(ValueError, "Unexpected catalog object"):
+            builder.build(self.repo, self.out)
+        with self.assertRaisesRegex(ValueError, "Unsupported ViceNet"):
+            builder.build(self.repo, self.out, "2.2.400")
+        self.assertFalse(self.out.exists() or self.calls)
 
     def test_bad_pin_or_unexpected_executable_stops_before_build(self):
         with patch.dict(builder.PINNED, {"vise-bridge": "0" * 40}), self.assertRaises(ValueError):

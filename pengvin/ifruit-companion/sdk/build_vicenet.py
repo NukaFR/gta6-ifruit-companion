@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a separate ViceNet 2.2.3 PengVIn mod with iFruit phone controls."""
+"""Build a separate ViceNet PengVIn mod with iFruit phone controls."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -22,6 +22,13 @@ PINNED = {
     "Cargo.toml": "b1c056ac9c3253413f5404e86501cd5f50dfaac9",
     "rust-toolchain.toml": "c8afd14d5eb5b9e47a2aebd44229f6ed36b54265",
 }
+CURRENT_COMMIT = "0f156c3220d27042a2ae5715fb738388c809773a"
+CURRENT_PINNED = {
+    **PINNED,
+    MOD: "6dc36cf1269c72d789c3bf94c534a2827a46d0c3",
+    "vise-bridge": "edaef26c6e4588fe14baf80c16187bec1c2dabbb",
+    "Cargo.toml": "d87d650f3db56edabbbb0e5f7126c10be84a44a5",
+}
 FILES = ("mod.toml", "README.md", "third_party/modmee/LICENSE", "third_party/modmee/NOTICE.md")
 LAUNCHER = "ViceNet/run-companion.sh"
 PHONE_FILES = {
@@ -43,32 +50,66 @@ def runtime_files(source):
     return {p.relative_to(source): hashlib.sha256(regular(p).read_bytes()).digest() for p in files}
 
 
-def build(catalog, output):
+def select_version(catalog, version):
+    if version == "auto":
+        # Only an absent commit selects the older version. Never retry a failed
+        # integrity check, patch or build against a different release.
+        result = subprocess.run(["git", "cat-file", "--batch-check"], cwd=catalog, env=git_env(),
+                                input=f"{CURRENT_COMMIT}\n".encode(), capture_output=True, check=True)
+        return "2.2.3" if result.stdout == f"{CURRENT_COMMIT} missing\n".encode() else "2.2.40"
+    if version not in ("2.2.3", "2.2.40"):
+        raise ValueError(f"Unsupported ViceNet version {version}")
+    return version
+
+
+def prepare_source(catalog, root, version):
+    version = select_version(catalog, version)
+    source = root / MOD
+    current = version == "2.2.40"
+    commit, pinned = (CURRENT_COMMIT, CURRENT_PINNED) if current else (COMMIT, PINNED)
+    extract(catalog, root, commit, pinned, executable_files=(f"{MOD}/{LAUNCHER}",))
+    original = runtime_files(source)
+    env = git_env()
+    env["GIT_CEILING_DIRECTORIES"] = str(root.parent)
+
+    def apply_patch(name, *exclude):
+        patch = regular(SDK / name).read_bytes()
+        subprocess.run(["git", "apply", f"--directory={MOD}", *exclude], cwd=root,
+                       input=patch, env=env, check=True)
+
+    if current:
+        # Reuse the shared bridge and tests. The two upstream files below
+        # changed their contact format and notification path in 2.2.40.
+        apply_patch("vicenet-2.2.3.patch", f"--exclude={MOD}/port/vicenet.cpp",
+                    f"--exclude={MOD}/ViceNet/companion/phoneapp.go")
+        apply_patch("vicenet-2.2.40.patch")
+    else:
+        apply_patch("vicenet-2.2.3.patch")
+    if any(p.is_symlink() for p in root.rglob("*")):
+        raise ValueError("Refusing a symlink in the patched source")
+    runtime = runtime_files(source)
+    # Preserve the disabled manifest, launcher, data and original notices.
+    for path in original.keys() | runtime.keys():
+        if path.as_posix() in PHONE_FILES and path in runtime:
+            continue
+        if original.get(path) != runtime.get(path):
+            raise ValueError(f"Unexpected change to ViceNet runtime file {path}")
+
+    return version, runtime
+
+
+def build(catalog, output, version="auto"):
     catalog = Path(catalog).expanduser().resolve(strict=True)
     output = destination(output, catalog)
     if output.exists() or not output.parent.is_dir():
         raise ValueError(f"Provide a NEW mod folder under an existing directory, got {output}")
-    patch = regular(SDK / "vicenet-2.2.3.patch").read_bytes()
     with tempfile.TemporaryDirectory(prefix="ifruit-vicenet-") as tmp:
         root = Path(tmp)
         source = root / MOD
         target = root / "target"
-        extract(catalog, root, COMMIT, PINNED, executable_files=(f"{MOD}/{LAUNCHER}",))
-        original = runtime_files(source)
+        version, runtime = prepare_source(catalog, root, version)
         env = git_env()
         env["GIT_CEILING_DIRECTORIES"] = str(root.parent)
-        subprocess.run(["git", "apply", f"--directory={MOD}"], cwd=root, input=patch,
-                       env=env, check=True)
-        if any(p.is_symlink() for p in root.rglob("*")):
-            raise ValueError("Refusing a symlink in the patched source")
-        runtime = runtime_files(source)
-        # Preserve the disabled manifest, launcher, data and original notices.
-        for path in original.keys() | runtime.keys():
-            if path.as_posix() in PHONE_FILES and path in runtime:
-                continue
-            if original.get(path) != runtime.get(path):
-                raise ValueError(f"Unexpected change to ViceNet runtime file {path}")
-
         for key in ("VICENET_SOCK", "VICENET_MOCK", "RUSTUP_TOOLCHAIN", "CARGO_BUILD_TARGET",
                     "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "GOFLAGS", "GOCACHEPROG"):
             env.pop(key, None)
@@ -125,6 +166,7 @@ def build(catalog, output):
             if output.exists() or output.is_symlink():
                 raise FileExistsError(output)
             package.rename(output)
+    return version
 
 
 def main():
@@ -133,12 +175,14 @@ def main():
                                      "a C++17 compiler and Go 1.24 or later. Builds offline.")
     parser.add_argument("catalog", type=Path, help="local community catalog repository")
     parser.add_argument("output", type=Path, help="new mod folder, e.g. /tmp/test-profile/vicenet")
+    parser.add_argument("--version", choices=("auto", "2.2.40", "2.2.3"), default="auto",
+                        help="prefer 2.2.40 when its pinned commit is present, otherwise 2.2.3")
     args = parser.parse_args()
     try:
-        build(args.catalog, args.output)
+        version = build(args.catalog, args.output, args.version)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Build failed. {error}\n")
-    print(f"Built ViceNet with iFruit phone controls in {args.output}")
+    print(f"Built ViceNet {version} with iFruit phone controls in {args.output}")
 
 
 if __name__ == "__main__":
