@@ -149,7 +149,12 @@ local function report_call(call, phase)
     remote.dialer = dialer
     remote.phase, remote.at = phase, t
     local elapsed = if phase == "connected" then math.floor(call.elapsed_ms / 1000) else nil
+    local rec = if call.contact_id then contacts[call.contact_id] else nil
+    local avatar = if rec then icon_key(rec.avatar) else nil
+    if type(avatar) ~= "string" then avatar = nil end
+    local standard = if phase == "ringing" and call.ringtone == nil then true else nil
     emit("ifruit:call_v1", {owner=owner, phase=phase, name=call.name, revision=remote.revision,
+        avatar=avatar, default_ring=standard,
         dialer=dialer, elapsed_s=elapsed})
 end
 
@@ -407,7 +412,7 @@ local function last(phase)
     if p.dialer then assert(p.dialer == 123 and p.owner > 0)
     else assert(p.owner == nextID and phase ~= "dialing") end
     assert(p.revision > 0 and p.revision % 1 == 0)
-    for k in p do assert(k == "owner" or k == "phase" or k == "name" or k == "revision" or k == "elapsed_s" or k == "dialer") end
+    for k in p do assert(k == "owner" or k == "phase" or k == "name" or k == "revision" or k == "elapsed_s" or k == "dialer" or k == "avatar" or k == "default_ring") end
     if phase == "connected" then assert(type(p.elapsed_s) == "number" and p.elapsed_s >= 0 and p.elapsed_s % 1 == 0)
     else assert(p.elapsed_s == nil) end
     if #reports > 1 then assert(p.revision > reports[#reports-1].revision) end

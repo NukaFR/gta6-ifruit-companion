@@ -1,5 +1,6 @@
 package com.gta6.ifruit;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -9,6 +10,7 @@ import java.io.OutputStream;
 import java.net.Socket;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicLong;
@@ -25,7 +27,25 @@ public final class CompanionClient {
     private static final KeepAliveConn CONTROL_CONN = new KeepAliveConn();
     private static final KeepAliveConn STATUS_CONN = new KeepAliveConn();
     private static final KeepAliveConn LOOK_CONN = new KeepAliveConn();
+    private static final KeepAliveConn GALLERY_CONN = new KeepAliveConn();
+    static final int MAX_PHOTO_BYTES = 4 * 1024 * 1024;
     private static volatile long lastRttMs = -1;
+
+    static final class PhotoItem {
+        final String name;
+        final long size;
+        final long modifiedMs;
+
+        PhotoItem(String name, long size, long modifiedMs) {
+            this.name = name;
+            this.size = size;
+            this.modifiedMs = modifiedMs;
+        }
+    }
+
+    static boolean isValidPhotoName(String name) {
+        return name != null && name.matches("(GA8|GA411)[0-9_]{1,48}");
+    }
 
     final String base, token, pin, authHeader;
 
@@ -131,8 +151,14 @@ public final class CompanionClient {
         public boolean ws;
         boolean standbyNotices, promptPresent, callHandoff;
         int endedCallId;
-        Notice notice;
+        long deliveryDelay;
+        Notice notice, gameCall, gameMessage;
+        String icon, drive = "";
+        int tone;
+        boolean inVehicle;
         PhonePrompt phonePrompt;
+        String promptIcon = "";
+        int promptTone;
         public boolean config;
         public boolean headerAuth;
         public boolean touch;
@@ -154,7 +180,10 @@ public final class CompanionClient {
         public boolean frameRoutes;
         public long routeId;
         public boolean camera;
+        public boolean unpair;
+        public boolean quickMessages;
         public boolean thirdPersonPhone;
+        public boolean phoneWeapon;
         public boolean firstPerson;
         public int streamFps;
         public int jpegQuality;
@@ -245,6 +274,7 @@ public final class CompanionClient {
         CONTROL_CONN.close();
         STATUS_CONN.close();
         LOOK_CONN.close();
+        GALLERY_CONN.close();
     }
 
     public static String enc(String s) {
@@ -301,6 +331,25 @@ public final class CompanionClient {
         s.batchInput = o.optBoolean("batch_input", false);
         s.ws = o.optBoolean("ws", false);
         s.standbyNotices = s.ws && Boolean.TRUE.equals(o.opt("standby_notices"));
+        JSONObject nativeCall = o.optJSONObject("game_call");
+        if (nativeCall != null) {
+            s.gameCall = Notice.from(nativeCall.opt("id"), nativeCall.opt("remaining_ms"), "call",
+                    nativeCall.opt("name"), "");
+            if (s.gameCall != null) {
+                s.icon = nativeCall.optString("icon", "");
+                s.tone = nativeCall.optInt("tone", 0);
+            }
+        }
+        s.gameMessage = Notice.parse(o.optJSONObject("game_message"));
+        JSONObject nav = o.optJSONObject("drive");
+        if (nav != null && s.gameHooked && Boolean.TRUE.equals(nav.opt("vehicle"))) {
+            s.inVehicle = true;
+            double d = nav.optDouble("distance", -1);
+            String dir = Handset.direction(nav.optDouble("bearing", Double.NaN));
+            s.drive = d >= 0 && d < 100000 && !dir.isEmpty()
+                    ? d < 35 ? "Waypoint reached" : dir + "  Waypoint · " + Math.round(d) + " m"
+                    : "Driving · Set a waypoint on the game map";
+        }
         s.callHandoff = Boolean.TRUE.equals(o.opt("call_handoff"));
         if (s.standbyNotices) {
             Object ended = o.opt("ended_call_id");
@@ -311,6 +360,10 @@ public final class CompanionClient {
             // if the call was malformed or has only a non-interactive preview.
             if (!o.isNull("phone_call")) {
                 JSONObject call = o.optJSONObject("phone_call");
+                if (call != null) {
+                    s.promptIcon = call.optString("icon", "");
+                    s.promptTone = call.optInt("tone",0);
+                }
                 if (call != null) s.phonePrompt = PhonePrompt.call(call.opt("id"), call.opt("revision"),
                         call.opt("phase"), call.opt("name"), call.opt("remaining_ms"), call.opt("elapsed_s"));
             } else if (s.notice == null || !s.notice.call) {
@@ -348,7 +401,10 @@ public final class CompanionClient {
             s.routeId = 0;
         }
         s.camera = o.optBoolean("camera", false) || "camera".equals(o.optString("mode", ""));
+        s.unpair = o.optBoolean("unpair", false);
+        s.quickMessages = o.optBoolean("quick_messages", false);
         s.thirdPersonPhone = o.optBoolean("third_person_phone", false);
+        s.phoneWeapon = o.optBoolean("phone_weapon", false);
         s.firstPerson = o.optBoolean("first_person", false);
         s.streamFps = o.optInt("stream_fps", 0);
         s.jpegQuality = o.optInt("jpeg_quality", 62);
@@ -506,6 +562,47 @@ public final class CompanionClient {
         return execute(CONTROL_CONN, url("/api/camera", extra), "POST", false);
     }
 
+    byte[] handsetMedia(String key) throws IOException {
+        if (authHeader == null || !(Handset.validIcon(key) || key.matches("ring(10|[1-9])")))
+            throw new IOException("Unknown handset media");
+        KeepAliveConn conn = new KeepAliveConn();
+        try {
+            return conn.requestBytes(url("/api/handset", "key=" + key), "GET", authHeader, 1024 * 1024);
+        } finally { conn.close(); }
+    }
+
+    List<PhotoItem> gallery() throws Exception {
+        String body = execute(GALLERY_CONN, url("/api/gallery", null), "GET", false);
+        JSONObject obj = new JSONObject(body);
+        JSONArray arr = obj.optJSONArray("photos");
+        List<PhotoItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject item = arr.optJSONObject(i);
+            if (item == null) continue;
+            String name = item.optString("name", "");
+            if (!isValidPhotoName(name)) continue;
+            long modifiedMs = item.has("modified_ms")
+                    ? item.optLong("modified_ms", 0L)
+                    : item.optLong("mtime", 0L) * 1000L;
+            out.add(new PhotoItem(name, item.optLong("size", 0L), modifiedMs));
+        }
+        return out;
+    }
+
+    byte[] galleryPhoto(String name) throws Exception {
+        if (!isValidPhotoName(name)) throw new IOException("Invalid photo name");
+        return GALLERY_CONN.requestBytes(url("/api/gallery/photo", "name=" + enc(name)), "GET", authHeader, MAX_PHOTO_BYTES);
+    }
+
+    String unpair() throws Exception {
+        return execute(CONTROL_CONN, url("/api/unpair", null), "POST", false);
+    }
+
+    String quickMessages() throws Exception {
+        return execute(CONTROL_CONN, url("/api/quick/messages", null), "POST", true);
+    }
+
     String streamUrl() {
         return url("/stream", null);
     }
@@ -540,6 +637,10 @@ public final class CompanionClient {
         }
 
         synchronized String request(String urlStr, String method, String authHeader) throws IOException {
+            return new String(requestBytes(urlStr, method, authHeader, 64 * 1024), StandardCharsets.UTF_8);
+        }
+
+        synchronized byte[] requestBytes(String urlStr, String method, String authHeader, int maxBytes) throws IOException {
             HttpWire.Endpoint endpoint = new HttpWire.Endpoint(urlStr);
             String request = method + " " + endpoint.path + " HTTP/1.1\r\n"
                     + "Host: " + endpoint.authority + "\r\n"
@@ -565,7 +666,7 @@ public final class CompanionClient {
                     if (response.code < 200 || response.code >= 300) {
                         throw new HttpException(response.code);
                     }
-                    String body = response.readBody(in);
+                    byte[] body = response.readBytes(in, maxBytes);
                     lastResponseNs = System.nanoTime();
                     if (response.closeAfter) close();
                     return body;

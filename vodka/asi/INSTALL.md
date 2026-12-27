@@ -1,4 +1,4 @@
-# iFruit Companion 0.7.0 for stock Vodka
+# iFruit Companion 0.8.0 for stock Vodka
 
 Use the in-game phone on Android or in a browser. The game stays in third person while you use the phone. Camera opens its own viewfinder.
 
@@ -7,15 +7,29 @@ Use the in-game phone on Android or in a browser. The game stays in third person
 1. Close the game. Use the stock Windows x64 `vodka.exe` with SDL3 gamepad support, retail Series X 1.0.2.1 and VISE 0.9.8 or newer. The tested runner is Vodka 0.9.0-rc.2. Keep the normal runner and saves.
 2. If upgrading, disable FruitBowl's companion, Phone2D and other phone camera plugins, including the old `ifruit-thirdperson.asi` and `ifruit_companion_helper.luau`. FruitBowl uses the same ASI filename. Back up manual installations outside the active plugin folder first. Stop old companion relays. Set `VODKA_IFRUIT=0` in the old launcher or select the stock runner in place of any old launch wrapper.
 3. Install the VISE ZIP with the manager or copy only `plugins/ifruit-companion.asi` to VISE's plugins directory. Start Vodka. The ASI runs its own relay in the game process.
-4. Open [desktop setup](http://127.0.0.1:18767/) on your PC if it does not open automatically. Select a trusted private address. Scan the QR to pair in your browser or download the included signed Android 0.7.0 app. Install the signed update over the previous app to retain your pairing. Confirm the address. Return focus to the game.
+4. Open [desktop setup](http://127.0.0.1:18767/) on your PC if it does not open automatically. Select a trusted private address. Scan the QR to pair in your browser or download the included signed Android 0.8.0 app. Install the signed update over the previous app to retain your pairing. Confirm the address. Return focus to the game.
 5. In Story Mode, wait until the game allows phone use. Tap to wake, drag to scroll, swipe from the edge to go back and use the bottom handle for controls. Use Camera for aiming, zoom, light, selfie and shutter. Wait for the photo to finish saving before you press Back.
 
 Pairing codes expire after five minutes and work once. The desktop setup listener uses loopback port 18767, the game API uses loopback 8769 and the phone connects on TCP 8768. HTTP is unencrypted. Only use trusted networks. Do not forward those ports or share the QR or credentials. The optional settings `IFRUIT_ADDRESS`, `IFRUIT_NO_BROWSER=1`, `IFRUIT_AUTO_RELAY=0`, `LARP_PHONE_PORT` and `LARP_PHONE_FPS` are supported.
 
 ## Troubleshooting and removal
 
-Check `vise.log` for “Positional touch ready”, “iFruit 0.7.0 ready” and “iFruit virtual gamepad ready”. If no gamepad is available, enable SDL3 in Vodka. If the game cannot open the phone, check focus, menu and cutscene state. Check for another app using those ports if pairing is unavailable. Restart the game after changing plugins. Hot reload is unsupported.
+Check `vise.log` for “Positional touch ready”, “iFruit 0.8.0 ready” and “iFruit virtual gamepad ready”. If no gamepad is available, enable SDL3 in Vodka. If the game cannot open the phone, check focus, menu and cutscene state. Check for another app using those ports if pairing is unavailable. Restart the game after changing plugins. Hot reload is unsupported.
 
 Exit the game before disabling or removing this plugin in the manager. For a manual install remove just the ASI. Saved pairing data remains under `%LOCALAPPDATA%\larp\ifruit_companion.json` and its `.paired` and `.address` files. Keep these for upgrades. Removing them resets pairing for every Vodka companion using that configuration.
 
 [Project and source](https://github.com/iggut/gta6-ifruit-companion) · [Build instructions](https://github.com/iggut/gta6-ifruit-companion/tree/main/vodka/asi)
+
+## Optional Android handset mode
+
+Open **Setup**, enable **Lock screen calls, texts and driving directions**, save the pairing and allow notifications. Use the current header-authenticated pairing. Legacy query mode keeps its existing foreground controls. The connected-device notification keeps a status connection open while you switch apps or lock the screen. It never opens the in-game phone or requests a video stream. Tap **Stop** to turn off background alerts. Removing the task also stops the service until you reopen the app.
+
+Android controls what appears on your lock screen. Alerts are private. Allow lock-screen content in your device settings if you want to see names, pictures and message text before unlocking. Calls use the Android notification surface and respect the system keyguard. They do not take over the display or place cellular calls.
+
+- **Game calls** use the call screen, the caller's texture ID and the player's observed ringtone. Use the game to answer a story call. Missing media falls back to a text card and the companion's built-in effect.
+- **PhoneComms on PengVIn** offers Answer, Decline, Hang up or Cancel while the host confirms a supported call. Scripts can supply a hexadecimal game texture ID in the contact avatar field. A standard incoming script call uses game ringtone 1. Arbitrary script audio paths stay on the PC.
+- **Messages** appear while the app is in the background. The native reader skips existing unread history and only forwards supported text labels. The in-app previews and timed responses remain available.
+- **Driving** shows a prompt to set a waypoint, then an arrow and straight-line distance relative to the player heading. Set the waypoint on the game map. The card clears on exit or loss of status.
+- **Camera** uses adaptive gyro smoothing by default. Tap the camera gear to adjust sensitivity. Clear **Stabilize gyro camera** in Setup for the original response. Touch panning remains available.
+
+The plugin reads the player's installed game assets on demand. It supports the retail 1.0.2.1 layouts. If automatic discovery fails, set the launcher environment variable `IFRUIT_GAME_DIR` to the directory containing `audio.rpf` and `data/ttdb/ui/ttdb_ui.ttpf` before starting the game. Only the authenticated current call can request its image or tone. Game art and audio stay out of the packages.

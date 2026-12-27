@@ -14,7 +14,19 @@ public class PairingTest {
         String link = "ifruit://pair?host=http%3A%2F%2F192.168.1.3%3A8768&code=";
         pair = Config.parseInput(link + ticket, "", "");
         require(pair.code.equals(ticket) && pair.token.isEmpty() && pair.pin.isEmpty());
-        for (String bad : new String[]{link, link + "1234", link + ticket + "&pin=0001",
+        // HTTPS private LAN IPv4 and Tailscale MagicDNS QR links are accepted.
+        String httpsLan = "ifruit://pair?host=https%3A%2F%2F192.168.1.3%3A8768&code=" + ticket;
+        pair = Config.parseInput(httpsLan, "", "");
+        require(pair.host.equals("https://192.168.1.3:8768") && pair.code.equals(ticket));
+        String tsLink = "ifruit://pair?host=https%3A%2F%2Fgaming-pc.tail123.ts.net%3A8768&code=" + ticket;
+        pair = Config.parseInput(tsLink, "", "");
+        require(pair.host.equals("https://gaming-pc.tail123.ts.net:8768") && pair.code.equals(ticket));
+        // Plain HTTP Tailscale DNS and malformed MagicDNS must be rejected.
+        for (String bad : new String[]{
+                "ifruit://pair?host=http%3A%2F%2Fgaming-pc.tail123.ts.net%3A8768&code=" + ticket,
+                "ifruit://pair?host=https%3A%2F%2Fbad.ts.net%3A8768&code=" + ticket,
+                "ifruit://pair?host=https%3A%2F%2F-bad.tail.ts.net%3A8768&code=" + ticket,
+                link, link + "1234", link + ticket + "&pin=0001",
                 link + ticket + "&code=" + ticket, link.replace("192.168.1.3","example.org") + ticket,
                 link.replace("192.168.1.3","8.8.8.8") + ticket, link + ticket + "%0a"}) {
             require(Config.parseInput(bad, "", "").host.isEmpty());

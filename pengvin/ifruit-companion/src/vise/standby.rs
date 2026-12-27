@@ -42,6 +42,9 @@ struct Report {
     // Its owner is a per-subscription serial, not a native call handle.
     dialer: Option<std::num::NonZeroU32>,
     elapsed_s: Option<u32>,
+    avatar: Option<String>,
+    #[serde(default)]
+    default_ring: bool,
     #[serde(skip)]
     offer: Option<Offer>,
 }
@@ -78,6 +81,17 @@ impl Report {
 
     fn same_owner(&self, other: &Self) -> bool {
         self.owner == other.owner && self.dialer == other.dialer && self.app() == other.app()
+    }
+
+    fn icon(&self) -> Option<String> {
+        let hex = self.avatar.as_deref()?.strip_prefix("0x")?;
+        if hex.len() > 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        match u64::from_str_radix(hex, 16).ok()? {
+            0 | 0x54632661c87478b8 => None,
+            key => Some(format!("{key:016x}")),
+        }
     }
 
     fn same_contents(&self, other: &Self) -> bool {
@@ -172,6 +186,8 @@ impl Actions {
                 phase: t.phase,
                 dialer: None,
                 elapsed_s: None,
+                avatar: None,
+                default_ring: false,
                 offer: Some(offer),
             },
             None,
@@ -297,6 +313,14 @@ impl Actions {
         self.with_live(now, |c| (c.id, c.report.revision))
     }
 
+    pub(crate) fn permits(&self, key: &str, now: Instant) -> bool {
+        self.with_live(now, |c| {
+            c.report.icon().as_deref() == Some(key)
+                || (key == "ring1" && c.report.phase == Phase::Ringing && c.report.default_ring)
+        })
+        .unwrap_or(false)
+    }
+
     pub(crate) fn json(&self, now: Instant) -> Value {
         self.with_live(now, |c| {
             let mut value = json!({
@@ -311,6 +335,8 @@ impl Actions {
                 value["seconds"] = json!(offer.seconds);
             } else {
                 value["phase"] = json!(c.report.phase);
+                if let Some(icon)=c.report.icon(){ value["icon"]=json!(icon); }
+                if c.report.phase==Phase::Ringing && c.report.default_ring { value["tone"]=json!(1); }
                 if c.report.phase == Phase::Connected && let Some(seconds) = c.report.elapsed_s {
                     value["elapsed_s"] = json!(seconds);
                 }
@@ -460,6 +486,21 @@ mod tests {
     fn report(calls: &Actions, owner: u32, revision: u32, phase: &str, at: Instant) {
         let body = json!({"name":"Marina","owner":owner,"revision":revision,"phase":phase});
         calls.report(&body.to_string(), &Notices::default(), at);
+    }
+
+    #[test]
+    fn scripted_media_follows_call_lifetime() {
+        let calls = Actions::default();
+        let now = Instant::now();
+        let msg = json!({"name":"Marina","owner":1,"revision":1,"phase":"ringing","avatar":"0x001A3674D21708B0","default_ring":true});
+        calls.report(&msg.to_string(), &Notices::default(), now);
+        assert_eq!(calls.json(now)["icon"], "001a3674d21708b0");
+        assert_eq!(calls.json(now)["tone"], 1);
+        assert!(calls.permits("001a3674d21708b0", now));
+        assert!(!calls.permits("ring2", now));
+        assert!(!calls.permits("ring1", now + LEASE));
+        report(&calls, 1, 2, "closed", now);
+        assert!(!calls.permits("001a3674d21708b0", now));
     }
 
     #[test]

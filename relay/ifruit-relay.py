@@ -19,6 +19,7 @@ import asyncio
 import json
 import os
 import socket
+import ssl
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode
 
@@ -71,13 +72,42 @@ _HEX_BYTES = frozenset(b"0123456789abcdefABCDEF")
 # Vodka sees relay traffic as localhost, including requests from the network.
 # Only expose the companion API, never local pairing/administration routes.
 COMPANION_ROUTES = {
-    "GET": {"/", "/api/status", "/api/ws", "/stream"},
-    "POST": {"/api/unlock", "/api/lock", "/api/input", "/api/input/seq", "/api/resync", "/api/touch", "/api/look", "/api/camera", "/api/config"},
+    "GET": {"/", "/manifest.json", "/sw.js", "/icon.svg", "/api/status", "/api/handset", "/api/ws", "/stream", "/api/gallery", "/api/gallery/photo"},
+    "POST": {"/api/unlock", "/api/lock", "/api/input", "/api/input/seq", "/api/resync", "/api/touch", "/api/look", "/api/camera", "/api/config", "/api/unpair", "/api/quick/messages"},
 }
 
 WEB_COMPANION_CSP = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-    "img-src 'self' blob:; connect-src 'self' ws: wss:"
+    "img-src 'self' blob: data:; connect-src 'self' ws: wss:; worker-src 'self'"
+)
+
+PWA_MANIFEST = (
+    b'{"name":"iFruit Companion","short_name":"iFruit","start_url":"/","display":"standalone",'
+    b'"orientation":"portrait","background_color":"#090d17","theme_color":"#090d17",'
+    b'"icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]}'
+)
+
+PWA_SW = (
+    b"'use strict';\n"
+    b"self.addEventListener('install', function(){ self.skipWaiting(); });\n"
+    b"self.addEventListener('activate', function(e){ e.waitUntil(self.clients.claim()); });\n"
+    b"self.addEventListener('fetch', function(e){\n"
+    b"  var u = new URL(e.request.url);\n"
+    b"  if (e.request.method !== 'GET' || u.origin !== self.location.origin) return;\n"
+    b"  if (u.pathname.startsWith('/api/') || u.pathname === '/stream' || u.pathname === '/pair' || u.pathname === '/setup' || u.pathname === '/iFruitCompanion.apk') return;\n"
+    b"  e.respondWith(fetch(e.request).catch(function(){ return new Response('Offline', {status: 503}); }));\n"
+    b"});\n"
+)
+
+PWA_ICON_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">'
+    b'<rect width="40" height="40" rx="9" fill="#101815"/>'
+    b'<rect x="11" y="4" width="18" height="32" rx="4" fill="#1d2b24" stroke="#6fe86f" stroke-width="2"/>'
+    b'<rect x="14" y="8" width="12" height="21" rx="2" fill="#0b110f"/>'
+    b'<circle cx="20" cy="18.5" r="4.5" fill="none" stroke="#6fe86f" stroke-width="1.6"/>'
+    b'<circle cx="20" cy="18.5" r="1.6" fill="#6fe86f"/>'
+    b'<rect x="17" y="32" width="6" height="1.6" rx="0.8" fill="#6fe86f"/>'
+    b'</svg>'
 )
 
 WEB_COMPANION_HTML = """<!doctype html>
@@ -87,36 +117,56 @@ WEB_COMPANION_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#070711">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
 <title>iFruit Companion</title>
 <style>
+:root{--bg:#070711;--fg:#fcfaff;--card:#171625;--btn:rgba(255,255,255,.1);--btn-hi:rgba(255,255,255,.18);--muted:#bab8ce;--border:rgba(255,255,255,.12);--standby-bg:radial-gradient(circle at 30% 15%,#3b2869,#12111e 55%,#070711)}
+:root[data-theme="light"]{--bg:#f2f3f8;--fg:#171625;--card:#ffffff;--btn:rgba(23,22,37,.08);--btn-hi:rgba(23,22,37,.16);--muted:#56546b;--border:rgba(23,22,37,.14);--standby-bg:radial-gradient(circle at 30% 15%,#dfd8fb,#eef0f8 55%,#e2e4f0)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
-html,body{margin:0;height:100%;overflow:hidden;background:#070711;color:#fcfaff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;touch-action:none}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;touch-action:none}
 #notice{position:fixed;top:8%;left:50%;transform:translateX(-50%);background:#251c38;color:white;padding:12px 18px;border-radius:14px;z-index:50;pointer-events:none}
 #view-only{position:fixed;bottom:calc(24px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);padding:5px 11px;background:rgba(12,11,24,.84);color:#eeeafc;border-radius:12px;font-size:12px;white-space:nowrap;pointer-events:none}
 #app{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center}
 #screen{max-width:100%;max-height:100%;aspect-ratio:1/2;object-fit:contain;display:block;pointer-events:auto}
-#standby,#sheet-bg,#setup{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
-#standby{background:radial-gradient(circle at 30% 15%,#3b2869,#12111e 55%,#070711);gap:10px;text-align:center;padding:24px}
+#standby,#sheet-bg,#setup,#gallery-bg,#lightbox{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+#standby{background:var(--standby-bg);background-size:cover;background-position:center;gap:10px;text-align:center;padding:24px}
+#standby.has-wall::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(7,7,17,.45),rgba(7,7,17,.65));pointer-events:none}
+#standby>*{position:relative;z-index:1}
 #standby h1{margin:0;font-size:32px;letter-spacing:-0.04em}
-#standby p{margin:0;color:#bab8ce;font-size:15px}
+#standby p{margin:0;color:var(--muted);font-size:15px}
+#standby-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:6px}
+#standby-actions button{flex:0 0 auto;min-height:40px;padding:0 16px;background:rgba(255,255,255,.14);color:#fff;font-size:14px;backdrop-filter:blur(8px)}
 .hidden{display:none!important}
 #handle{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:150px;height:40px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:10px;z-index:20}
 #handle::after{content:"";width:108px;height:5px;border-radius:3px;background:rgba(255,255,255,.55)}
+#handle.pill::after{width:64px;height:7px;border-radius:4px;background:rgba(198,182,255,.85);box-shadow:0 2px 10px rgba(0,0,0,.35)}
 #sheet-bg{background:rgba(5,5,16,.55);justify-content:flex-end;z-index:30}
-#sheet{width:min(520px,calc(100% - 20px));margin:10px;padding:14px;border-radius:22px;background:#171625;border:1px solid rgba(255,255,255,.12)}
+#sheet{width:min(520px,calc(100% - 20px));margin:10px;padding:14px;border-radius:22px;background:var(--card);border:1px solid var(--border);color:var(--fg)}
 .row{display:flex;gap:8px;margin-top:8px;align-items:center}
 .row.top{margin-top:0;justify-content:space-between;padding:0 4px 6px}
-.stats{color:#bab8ce;font-size:13px}
-button{flex:1;min-height:46px;border:0;border-radius:14px;background:rgba(255,255,255,.1);color:#f8f6ff;font-size:15px;font-weight:500;cursor:pointer}
+.stats{color:var(--muted);font-size:13px}
+button{flex:1;min-height:46px;border:0;border-radius:14px;background:var(--btn);color:var(--fg);font-size:15px;font-weight:500;cursor:pointer}
 button:disabled{opacity:.4;cursor:default}
-button:enabled:active{transform:scale(.97);background:rgba(255,255,255,.18)}
+button:enabled:active{transform:scale(.97);background:var(--btn-hi)}
 button.primary{background:#c6b6ff;color:#23173b;font-weight:700}
+button.danger{background:#4d2028;color:#ffb8ac}
 button.close{flex:0 0 42px;min-height:42px;background:transparent;font-size:22px}
 #cam-bar{position:fixed;left:0;right:0;bottom:0;padding:10px 12px calc(16px + env(safe-area-inset-bottom));z-index:25;max-width:520px;margin:0 auto}
-#setup{background:#12111e;padding:24px;z-index:40}
+#capture-toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(132px + env(safe-area-inset-bottom));z-index:26;display:flex;gap:8px;align-items:center;padding:8px 12px;border-radius:16px;background:rgba(23,22,37,.92);border:1px solid var(--border);color:#fcfaff;font-size:13px}
+#capture-toast button{flex:0 0 auto;min-height:36px;padding:0 14px;font-size:13px}
+#gallery-bg{background:var(--bg);justify-content:flex-start;z-index:35;padding:12px}
+#gallery-head{width:min(720px,100%);display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:10px}
+#gallery-grid{width:min(720px,100%);flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(3,1fr);gap:6px;align-content:start;padding-bottom:20px}
+.g-tile{position:relative;aspect-ratio:1/1;border-radius:10px;overflow:hidden;background:#1c1a2c;border:0;padding:0;min-height:0}
+.g-tile img{width:100%;height:100%;object-fit:cover;display:block}
+#lightbox{background:rgba(5,5,12,.96);z-index:45;padding:12px;justify-content:space-between}
+#lb-img{max-width:100%;max-height:74vh;object-fit:contain;border-radius:10px;transition:transform .12s ease}
+#lb-bar{width:min(520px,100%);display:flex;gap:8px;flex-wrap:wrap}
+#setup{background:var(--bg);padding:24px;z-index:40}
 #setup form{width:min(420px,100%);display:flex;flex-direction:column;gap:10px}
 #setup h2{margin:0 0 4px;font-size:26px}
-input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,255,255,.14);background:#1c1a2c;color:#fff;padding:0 14px;font-size:15px}
+input{width:100%;min-height:48px;border-radius:14px;border:1px solid var(--border);background:var(--card);color:var(--fg);padding:0 14px;font-size:15px}
 .msg{color:#ffb8ac;font-size:13px;min-height:18px}
 </style>
 </head>
@@ -128,10 +178,19 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
 <div id="standby">
   <h1>iFruit</h1>
   <p id="status-text">Tap to wake</p>
-  <button id="standby-setup" style="flex:0;padding:0 20px;background:transparent;color:#e2e0ff">Setup</button>
+  <div id="standby-actions">
+    <button id="standby-messages">Messages</button>
+    <button id="standby-gallery">Gallery</button>
+    <button id="standby-setup">Setup</button>
+  </div>
 </div>
 <div id="view-only" role="status" class="hidden">View only · Use in-game controls</div>
 <div id="handle" class="hidden" aria-label="Controls"></div>
+<div id="capture-toast" role="status" class="hidden">
+  <span>Photo taken</span>
+  <button class="primary" id="toast-save">Save</button>
+  <button id="toast-retake">Retake</button>
+</div>
 <div id="cam-bar" class="hidden">
   <div class="row">
     <button class="primary" data-cam="take">&#9673; Photo</button>
@@ -142,6 +201,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     <button data-cam="zoom_out">&minus;</button>
     <button data-cam="zoom_in">+</button>
     <button id="btn-gyro">Gyro off</button>
+    <button id="cam-gallery">Gallery</button>
     <button data-cam="exit">Exit</button>
   </div>
 </div>
@@ -155,13 +215,38 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       <button data-btn="B">Back</button><button data-btn="A">Select</button><button data-btn="X">X</button><button data-btn="Y">Y</button>
     </div>
     <div class="row">
-      <button data-btn="LB">LB</button><button data-btn="RB">RB</button><button id="btn-setup">Setup</button><button class="primary" id="btn-stow">Stow</button>
+      <button data-btn="LB">LB</button><button data-btn="RB">RB</button><button id="btn-gallery">Gallery</button><button class="primary" id="btn-stow">Stow</button>
     </div>
     <div class="row">
-      <button id="btn-fps">60 FPS</button><button id="btn-qual">Bal 62</button>
+      <button id="btn-fps">60 FPS</button><button id="btn-qual">Bal 62</button><button id="btn-setup">Setup</button>
+    </div>
+    <div class="row">
+      <button id="btn-theme">Dark</button><button id="btn-nav-style">Handle</button>
     </div>
     <p id="managed-hint" class="stats hidden">Swipe to move the highlight. Tap anywhere to select. Tap with two fingers to go back.</p>
     <p id="back-hint" class="stats hidden">While the app starts, use Back or tap with two fingers to go back.</p>
+  </div>
+</div>
+<div id="gallery-bg" class="hidden">
+  <div id="gallery-head">
+    <strong>Snapmatic Gallery</strong>
+    <span class="stats" id="gallery-msg"></span>
+    <button class="close" id="close-gallery">&times;</button>
+  </div>
+  <div id="gallery-grid"></div>
+</div>
+<div id="lightbox" class="hidden">
+  <div class="row" style="width:min(520px,100%);justify-content:space-between;margin-top:0">
+    <span class="stats" id="lb-title"></span>
+    <button class="close" id="lb-close">&times;</button>
+  </div>
+  <img id="lb-img" alt="Snapmatic photo">
+  <div id="lb-bar">
+    <button id="lb-prev">Prev</button>
+    <button id="lb-next">Next</button>
+    <button class="primary" id="lb-download">Download</button>
+    <button id="lb-wall">Wallpaper</button>
+    <button id="lb-reset-wall">Reset</button>
   </div>
 </div>
 <div id="setup" class="hidden">
@@ -172,6 +257,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     <input id="in-pin" placeholder="PIN" inputmode="numeric" autocomplete="off">
     <div class="msg" id="setup-msg"></div>
     <button class="primary" type="submit">Save and connect</button>
+    <button class="danger" type="button" id="btn-unpair">Unpair all devices</button>
   </form>
 </div>
 <script>
@@ -181,6 +267,48 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   const handle = $('handle'), camBar = $('cam-bar'), sheetBg = $('sheet-bg'), setup = $('setup');
   const stats = $('stats'), btnFps = $('btn-fps'), btnQual = $('btn-qual'), btnGyro = $('btn-gyro');
   const FPS_STEPS = [60, 30, 15], QUAL_STEPS = [[45,'Low 45'],[62,'Bal 62'],[82,'High 82']];
+  const PHOTO_NAME_RE = /^(GA8|GA411)[0-9_]{1,48}$/;
+  const validPhotoName = n => typeof n === 'string' && PHOTO_NAME_RE.test(n);
+  const captureToast = $('capture-toast'), galleryBg = $('gallery-bg'), galleryGrid = $('gallery-grid');
+  const galleryMsg = $('gallery-msg'), lightbox = $('lightbox'), lbImg = $('lb-img'), lbTitle = $('lb-title');
+  const btnTheme = $('btn-theme'), btnNavStyle = $('btn-nav-style');
+  let theme = localStorage.getItem('ifruit_theme') === 'light' ? 'light' : 'dark';
+  let navStyle = localStorage.getItem('ifruit_nav_style') === 'pill' ? 'pill' : 'handle';
+  const rawWall = localStorage.getItem('ifruit_wallpaper') || '';
+  let wallpaperName = validPhotoName(rawWall) ? rawWall : '';
+  let wallUrl = '', wakeLock = null, toastTimer = null;
+  let lastFrameCount = null, lastFrameAt = 0, liveFps = null, lastRttMs = null;
+  let galleryPhotos = [], galleryIndex = -1, galleryUrls = [], lbUrl = '', lbScale = 1, lbLastTap = 0, lbSwipeX = null;
+  function applyPrefs() {
+    document.documentElement?.setAttribute?.('data-theme', theme);
+    btnTheme.textContent = theme === 'light' ? 'Light' : 'Dark';
+    handle.classList.toggle('pill', navStyle === 'pill');
+    btnNavStyle.textContent = navStyle === 'pill' ? 'Pill' : 'Handle';
+  }
+  async function syncWakeLock(want) {
+    if (typeof navigator === 'undefined' || !navigator.wakeLock?.request) return;
+    if (want && !wakeLock) {
+      try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener?.('release', () => { wakeLock = null; }); } catch {}
+    } else if (!want && wakeLock) {
+      try { await wakeLock.release(); } catch {}
+      wakeLock = null;
+    }
+  }
+  function registerSW() {
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker?.register) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+  }
+  function hideCaptureToast() {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+    captureToast.classList.add('hidden');
+  }
+  function showCaptureToast() {
+    captureToast.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideCaptureToast, 5000);
+  }
   let creds = {t: localStorage.getItem('ifruit_t') || '', pin: localStorage.getItem('ifruit_pin') || ''};
   if (location.hash.length > 1) {
     const p = new URLSearchParams(location.hash.slice(1));
@@ -339,14 +467,32 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     localStorage.setItem('ifruit_pin', pin);
     $('setup-msg').textContent = '';
     setup.classList.add('hidden');
-    connect();
+    applyPrefs();
+  registerSW();
+  if (wallpaperName && creds.t) loadWallpaper(wallpaperName);
+  connect();
   }
   function updateConfigUI() {
     const f = st.stream_fps || 60, q = st.jpeg_quality || 62;
     btnFps.textContent = `${f} FPS`;
     const ql = QUAL_STEPS.find(x => Math.abs(x[0]-q) < 10) || [q, `Q ${q}`];
     btnQual.textContent = ql[1];
-    stats.textContent = `${f} fps · Q${q}${st.third_person_phone ? ' · 3P' : ''}`;
+    const parts = [liveFps !== null ? `${liveFps} fps` : `${f} fps`, `Q${q}`];
+    if (lastRttMs !== null) parts.push(`${lastRttMs}ms`);
+    if (st.third_person_phone) parts.push('3P');
+    stats.textContent = parts.join(' · ');
+  }
+  function updateLiveMetrics(s) {
+    if (typeof s.frames !== 'number' || !Number.isFinite(s.frames)) return;
+    const now = performance.now();
+    if (lastFrameCount !== null && s.frames >= lastFrameCount && now - lastFrameAt >= 500) {
+      liveFps = Math.round(((s.frames - lastFrameCount) * 1000) / (now - lastFrameAt));
+      lastFrameCount = s.frames;
+      lastFrameAt = now;
+    } else if (lastFrameCount === null || s.frames < lastFrameCount) {
+      lastFrameCount = s.frames;
+      lastFrameAt = now;
+    }
   }
   function applyStatus(s) {
     // During a handover a camera flag from the outgoing app can linger.
@@ -374,6 +520,7 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       httpContact = false;
       cancelTouches();
     } else if (!s.phone_visible || !!s.camera !== !!st.camera) cancelTouches();
+    updateLiveMetrics(s);
     st = s;
     renderStatus();
     updateConfigUI();
@@ -395,6 +542,8 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     camBar.classList.toggle('hidden', !(vis && cam));
     handle.classList.toggle('hidden', !(vis && !cam));
     screen.classList.toggle('hidden', !vis);
+    if (!(vis && cam)) hideCaptureToast();
+    syncWakeLock(vis);
     if (!vis) {
       statusText.textContent = st.phone_visible ? 'Reconnecting video…' :
         st.stowing ? 'Putting phone away…' : (!st.game_hooked ? 'Waiting for the game…' : 'Tap to wake');
@@ -412,9 +561,11 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     const generation = pollGeneration;
     pollTimer = setTimeout(async () => {
       try {
+        const t0 = performance.now();
         const r = await fetch('/api/status', {headers:authHeaders(), signal:AbortSignal.timeout?.(5000)});
         const data = r.ok ? await r.json() : null;
         if (generation !== pollGeneration) return;
+        if (r.ok) lastRttMs = Math.max(0, Math.round(performance.now() - t0));
         if (data) applyStatus(data);
         else if (r.status === 503) applyStatus({phone_visible:false, game_hooked:false, stream_fps:st.stream_fps, jpeg_quality:st.jpeg_quality});
       } catch {}
@@ -639,7 +790,44 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
     statusText.textContent = 'Waking up…';
   });
   $('standby-setup').addEventListener('click', ev => { ev.stopPropagation(); $('in-token').value = creds.t; $('in-pin').value = creds.pin; setup.classList.remove('hidden'); });
+  $('standby-messages').addEventListener('click', ev => {
+    ev.stopPropagation();
+    if (!creds.t) { setup.classList.remove('hidden'); return; }
+    if (!send({t:'quick_messages'})) api('/api/quick/messages');
+    statusText.textContent = 'Opening Messages…';
+  });
+  let pillStartY = null, pillLongTimer = null, pillHandled = false;
+  function clearPillTimer() { if (pillLongTimer !== null) { clearTimeout(pillLongTimer); pillLongTimer = null; } }
+  handle.addEventListener('pointerdown', ev => {
+    if (navStyle !== 'pill') return;
+    pillStartY = ev.clientY;
+    pillHandled = false;
+    clearPillTimer();
+    pillLongTimer = setTimeout(() => {
+      pillLongTimer = null;
+      pillHandled = true;
+      if (allowed('lock')) sendOrHttp({t:'lock'}, '/api/lock');
+    }, 400);
+  });
+  handle.addEventListener('pointermove', ev => {
+    if (navStyle !== 'pill' || pillStartY === null) return;
+    if (pillStartY - ev.clientY > 24 && !pillHandled) {
+      clearPillTimer();
+      pillHandled = true;
+      updateConfigUI();
+      sheetBg.classList.remove('hidden');
+    }
+  });
+  handle.addEventListener('pointerup', () => {
+    if (navStyle !== 'pill') return;
+    clearPillTimer();
+    const wasHandled = pillHandled;
+    pillStartY = null; pillHandled = false;
+    if (!wasHandled) press('B');
+  });
+  handle.addEventListener('pointercancel', () => { clearPillTimer(); pillStartY = null; pillHandled = false; });
   handle.addEventListener('click', () => {
+    if (navStyle === 'pill') return;
     if (st.menu_touch && gesture) cancelTouches();
     updateConfigUI();
     sheetBg.classList.remove('hidden');
@@ -672,7 +860,171 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
   }));
   document.querySelectorAll('[data-cam]').forEach(b => bindAction(b, () => {
     sendOrHttp({t:'camera', action:b.dataset.cam}, '/api/camera', `action=${encodeURIComponent(b.dataset.cam)}`);
+    if (b.dataset.cam === 'take') showCaptureToast();
   }));
+  $('toast-save').addEventListener('click', () => { hideCaptureToast(); press('A'); });
+  $('toast-retake').addEventListener('click', () => { hideCaptureToast(); press('B'); });
+  btnTheme.addEventListener('click', () => {
+    theme = theme === 'light' ? 'dark' : 'light';
+    localStorage.setItem('ifruit_theme', theme);
+    applyPrefs();
+  });
+  btnNavStyle.addEventListener('click', () => {
+    navStyle = navStyle === 'pill' ? 'handle' : 'pill';
+    localStorage.setItem('ifruit_nav_style', navStyle);
+    applyPrefs();
+  });
+  async function loadWallpaper(name) {
+    if (!validPhotoName(name) || !creds.t || typeof URL === 'undefined' || !URL.createObjectURL) return;
+    try {
+      const r = await fetch(`/api/gallery/photo?name=${encodeURIComponent(name)}`, {headers:authHeaders()});
+      if (!r.ok) return;
+      const blob = await r.blob();
+      if (wallUrl) URL.revokeObjectURL?.(wallUrl);
+      wallUrl = URL.createObjectURL(blob);
+      if (standby.style) standby.style.backgroundImage = `url("${wallUrl}")`;
+      standby.classList.add('has-wall');
+    } catch {}
+  }
+  function clearWallpaper() {
+    wallpaperName = '';
+    localStorage.setItem('ifruit_wallpaper', '');
+    if (wallUrl) { URL?.revokeObjectURL?.(wallUrl); wallUrl = ''; }
+    if (standby.style) standby.style.backgroundImage = '';
+    standby.classList.remove('has-wall');
+  }
+  function revokeGalleryUrls() {
+    if (typeof URL !== 'undefined' && URL.revokeObjectURL) {
+      for (const u of galleryUrls) URL.revokeObjectURL(u);
+    }
+    galleryUrls = [];
+  }
+  function closeGallery() {
+    lightbox.classList.add('hidden');
+    galleryBg.classList.add('hidden');
+    if (lbUrl && typeof URL !== 'undefined') { URL.revokeObjectURL?.(lbUrl); lbUrl = ''; }
+    revokeGalleryUrls();
+  }
+  function setLbZoom(scale) {
+    lbScale = Math.max(1, Math.min(3, scale));
+    if (lbImg.style) lbImg.style.transform = lbScale === 1 ? '' : `scale(${lbScale.toFixed(2)})`;
+  }
+  async function showLightbox(idx) {
+    if (!galleryPhotos.length) return;
+    galleryIndex = (idx + galleryPhotos.length) % galleryPhotos.length;
+    const item = galleryPhotos[galleryIndex];
+    if (!validPhotoName(item?.name)) return;
+    lbTitle.textContent = item.name;
+    setLbZoom(1);
+    lightbox.classList.remove('hidden');
+    try {
+      const r = await fetch(`/api/gallery/photo?name=${encodeURIComponent(item.name)}`, {headers:authHeaders()});
+      if (!r.ok) return;
+      const blob = await r.blob();
+      if (typeof URL !== 'undefined' && URL.createObjectURL) {
+        if (lbUrl) URL.revokeObjectURL?.(lbUrl);
+        lbUrl = URL.createObjectURL(blob);
+        lbImg.src = lbUrl;
+      }
+    } catch {}
+  }
+  async function openGallery() {
+    if (!creds.t) { setup.classList.remove('hidden'); return; }
+    sheetBg.classList.add('hidden');
+    galleryBg.classList.remove('hidden');
+    galleryMsg.textContent = 'Loading…';
+    revokeGalleryUrls();
+    if (galleryGrid) galleryGrid.innerHTML = '';
+    try {
+      const r = await fetch('/api/gallery', {headers:authHeaders()});
+      if (!r.ok) { galleryMsg.textContent = 'Gallery unavailable'; return; }
+      const data = await r.json();
+      galleryPhotos = (Array.isArray(data?.photos) ? data.photos : []).filter(p => validPhotoName(p?.name));
+      galleryMsg.textContent = galleryPhotos.length ? `${galleryPhotos.length} photos` : 'No photos yet';
+      if (!document.createElement) return;
+      galleryPhotos.forEach((p, idx) => {
+        const tile = document.createElement('button');
+        tile.className = 'g-tile';
+        const img = document.createElement('img');
+        img.alt = p.name;
+        tile.appendChild(img);
+        tile.addEventListener('click', () => showLightbox(idx));
+        galleryGrid.appendChild(tile);
+        fetch(`/api/gallery/photo?name=${encodeURIComponent(p.name)}`, {headers:authHeaders()})
+          .then(tr => tr.ok ? tr.blob() : null)
+          .then(blob => {
+            if (!blob || galleryBg.hidden || typeof URL === 'undefined' || !URL.createObjectURL) return;
+            const u = URL.createObjectURL(blob);
+            galleryUrls.push(u);
+            img.src = u;
+          }).catch(() => {});
+      });
+    } catch { galleryMsg.textContent = 'Could not load gallery'; }
+  }
+  $('standby-gallery').addEventListener('click', ev => { ev.stopPropagation(); openGallery(); });
+  $('btn-gallery').addEventListener('click', openGallery);
+  $('cam-gallery').addEventListener('click', openGallery);
+  $('close-gallery').addEventListener('click', closeGallery);
+  $('lb-close').addEventListener('click', () => lightbox.classList.add('hidden'));
+  $('lb-prev').addEventListener('click', () => showLightbox(galleryIndex - 1));
+  $('lb-next').addEventListener('click', () => showLightbox(galleryIndex + 1));
+  $('lb-download').addEventListener('click', async () => {
+    const item = galleryPhotos[galleryIndex];
+    if (!validPhotoName(item?.name)) return;
+    try {
+      const r = await fetch(`/api/gallery/photo?name=${encodeURIComponent(item.name)}&download=1`, {headers:authHeaders()});
+      if (!r.ok) return;
+      const blob = await r.blob();
+      if (typeof URL === 'undefined' || !URL.createObjectURL || !document.createElement) return;
+      const u = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = u; a.download = `iFruit_${item.name}.jpg`;
+      a.click?.();
+      setTimeout(() => URL.revokeObjectURL?.(u), 1000);
+    } catch {}
+  });
+  $('lb-wall').addEventListener('click', () => {
+    const item = galleryPhotos[galleryIndex];
+    if (!validPhotoName(item?.name)) return;
+    wallpaperName = item.name;
+    localStorage.setItem('ifruit_wallpaper', wallpaperName);
+    loadWallpaper(wallpaperName);
+  });
+  $('lb-reset-wall').addEventListener('click', clearWallpaper);
+  lbImg.addEventListener('pointerdown', ev => {
+    const now = performance.now();
+    if (now - lbLastTap < 280) { setLbZoom(lbScale > 1 ? 1 : 2); lbLastTap = 0; return; }
+    lbLastTap = now;
+    lbSwipeX = ev.clientX;
+  });
+  lbImg.addEventListener('pointerup', ev => {
+    if (lbSwipeX === null || lbScale > 1) { lbSwipeX = null; return; }
+    const dx = ev.clientX - lbSwipeX;
+    lbSwipeX = null;
+    if (Math.abs(dx) > 48) showLightbox(galleryIndex + (dx < 0 ? 1 : -1));
+  });
+  $('btn-unpair').addEventListener('click', async () => {
+    $('setup-msg').textContent = 'Unpairing…';
+    try {
+      await fetch('/api/unpair', {method:'POST', headers:authHeaders()});
+    } catch {}
+    cancelTouches();
+    stopPoll();
+    clearTimeout(wsTimer);
+    clearTimeout(retryTimer);
+    retryTimer = null;
+    streaming = streamLive = false;
+    if (ws) { ws.onopen = ws.onmessage = ws.onclose = null; ws.close(); ws = null; }
+    creds = {t:'', pin:''};
+    localStorage.setItem('ifruit_t', '');
+    localStorage.setItem('ifruit_pin', '');
+    $('in-token').value = '';
+    $('in-pin').value = '';
+    $('setup-msg').textContent = 'All devices unpaired. Pair again to reconnect.';
+    st = {phone_visible:false, camera:false, stream_fps:60, jpeg_quality:62};
+    renderStatus();
+    setup.classList.remove('hidden');
+  });
   btnFps.addEventListener('click', () => {
     const next = FPS_STEPS[(FPS_STEPS.indexOf(st.stream_fps || 60) + 1) % FPS_STEPS.length];
     sendOrHttp({t:'config', fps:next}, '/api/config', `fps=${next}`);
@@ -717,6 +1069,9 @@ input{width:100%;min-height:48px;border-radius:14px;border:1px solid rgba(255,25
       applyStatus(next);
     } catch { $('setup-msg').textContent = 'Cannot reach PC relay.'; }
   });
+  applyPrefs();
+  registerSW();
+  if (wallpaperName && creds.t) loadWallpaper(wallpaperName);
   connect();
 })();
 </script>
@@ -1626,6 +1981,34 @@ def web_companion_response():
     )
 
 
+def static_asset_response(content_type, body, extra_headers=b""):
+    return (
+        b"HTTP/1.1 200 OK\r\n"
+        + f"Content-Type: {content_type}\r\n".encode("ascii")
+        + b"Cache-Control: no-store\r\n"
+        + b"X-Content-Type-Options: nosniff\r\n"
+        + extra_headers
+        + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode("ascii")
+        + body
+    )
+
+
+def local_static_response(path):
+    if path == "/":
+        return web_companion_response()
+    if path == "/manifest.json":
+        return static_asset_response("application/manifest+json; charset=utf-8", PWA_MANIFEST)
+    if path == "/sw.js":
+        return static_asset_response(
+            "application/javascript; charset=utf-8",
+            PWA_SW,
+            b"Service-Worker-Allowed: /\r\n",
+        )
+    if path == "/icon.svg":
+        return static_asset_response("image/svg+xml; charset=utf-8", PWA_ICON_SVG)
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Compact pure-Python QR encoder (byte mode, ECC-L, versions 1-6)
 # ---------------------------------------------------------------------------
@@ -2059,12 +2442,14 @@ async def handle_http_keepalive(
             client_wants_close = _client_wants_close(start_line, req_headers)
             method, path, query = parse_request_target(start_line, is_vodka=is_vodka)
 
-            if method == "GET" and path == "/":
-                if on_response_start is not None:
-                    on_response_start()
-                writer.write(web_companion_response())
-                await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
-                break
+            if method == "GET":
+                static_resp = local_static_response(path)
+                if static_resp is not None:
+                    if on_response_start is not None:
+                        on_response_start()
+                    writer.write(static_resp)
+                    await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
+                    break
 
             if path == "/stream":
                 for attempt in range(2):
@@ -2256,11 +2641,13 @@ async def serve(args):
                 is_client=True,
             )
             first_parts = first_req[1].split(" ")
-            if len(first_parts) == 3 and first_parts[0] == "GET" and first_parts[1].partition("?")[0] == "/":
-                mark_response_started()
-                writer.write(web_companion_response())
-                await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
-                return
+            if len(first_parts) == 3 and first_parts[0] == "GET":
+                static_resp = local_static_response(first_parts[1].partition("?")[0])
+                if static_resp is not None:
+                    mark_response_started()
+                    writer.write(static_resp)
+                    await _drain_with_timeout(writer, STREAM_WRITE_TIMEOUT_S)
+                    return
             source = None
             if title_socket is not None:
                 try:
@@ -2317,6 +2704,16 @@ async def serve(args):
             await close_writer(writer)
             connections -= 1
 
+    ssl_ctx = None
+    tls_cert = getattr(args, "tls_cert", None)
+    tls_key = getattr(args, "tls_key", None)
+    if tls_cert or tls_key:
+        if not (tls_cert and tls_key):
+            raise ValueError("--tls-cert and --tls-key must be provided together")
+        ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ssl_ctx.load_cert_chain(tls_cert, tls_key)
+
     async with await asyncio.start_server(
         client,
         args.address,
@@ -2324,11 +2721,12 @@ async def serve(args):
         backlog=64,
         limit=STREAM_READER_LIMIT,
         reuse_address=True,
+        ssl=ssl_ctx,
     ) as server:
         await server.serve_forever()
 
 
-def format_qr_urls(address, port, token, pin):
+def format_qr_urls(address, port, token, pin, scheme="http"):
     """Build (base_url, web_qr_url, android_deep_link) with IPv6 bracketing and wildcard lookup."""
     host = address
     if host in ("0.0.0.0", "::", ""):
@@ -2339,7 +2737,7 @@ def format_qr_urls(address, port, token, pin):
         except OSError:
             host = address
     host_fmt = f"[{host}]" if ":" in host and not host.startswith("[") else host
-    base_url = f"http://{host_fmt}:{port}"
+    base_url = f"{scheme}://{host_fmt}:{port}"
     frag = urlencode([("t", token), ("pin", pin)])
     web_url = f"{base_url}/#{frag}"
     android_params = [("host", base_url), ("t", token)]
@@ -2375,7 +2773,7 @@ def load_qr_credentials(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", action="version", version="0.7.0")
+    parser.add_argument("--version", action="version", version="0.8.0")
     parser.add_argument("--address", required=True)
     parser.add_argument("--port", type=int, default=8768)
     parser.add_argument("--vodka-port", type=int, default=8769)
@@ -2388,12 +2786,15 @@ if __name__ == "__main__":
     parser.add_argument("--config", help="Path to companion.json / ifruit_companion.json for --show-qr")
     parser.add_argument("--token", help="Pairing token override for --show-qr")
     parser.add_argument("--pin", help="Pairing PIN override for --show-qr")
+    parser.add_argument("--tls-cert", help="PEM certificate path to enable HTTPS/WSS")
+    parser.add_argument("--tls-key", help="PEM private key path to enable HTTPS/WSS")
     cli_args = parser.parse_args()
     if cli_args.show_qr:
         tok, pin = load_qr_credentials(cli_args)
         if tok:
+            scheme = "https" if (cli_args.tls_cert and cli_args.tls_key) else "http"
             base_url, web_url, android_url = format_qr_urls(
-                cli_args.address, cli_args.port, tok, pin
+                cli_args.address, cli_args.port, tok, pin, scheme=scheme
             )
             print(f"Web / Universal Pair URL: {base_url}/")
             print(render_qr_terminal(web_url))

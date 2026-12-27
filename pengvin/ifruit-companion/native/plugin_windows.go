@@ -53,3 +53,10 @@ func RelayStop() {
 		plugin.stop = nil
 	}
 }
+
+//export RelayOpenSetup
+func RelayOpenSetup() {
+	if u := activeLocalURL(); u != "" {
+		go openBrowser(u)
+	}
+}

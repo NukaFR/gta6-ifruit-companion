@@ -1,10 +1,13 @@
 package com.gta6.ifruit;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.util.AttributeSet;
 import android.view.View;
@@ -12,13 +15,35 @@ import android.view.View;
 /** Local wallpaper for pairing and sleep only. The live view always uses the game's pixels. */
 public final class Wallpaper extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private Bitmap photo;
 
     public Wallpaper(Context context, AttributeSet attrs) {
         super(context, attrs);
     }
 
+    public void setPhoto(Bitmap bitmap) {
+        photo = bitmap;
+        invalidate();
+    }
+
     @Override protected void onDraw(Canvas canvas) {
         float w = getWidth(), h = getHeight();
+        if (w <= 0 || h <= 0) return;
+        if (photo != null && !photo.isRecycled()) {
+            float bw = photo.getWidth(), bh = photo.getHeight();
+            float scale = Math.max(w / bw, h / bh);
+            float dw = bw * scale, dh = bh * scale;
+            float left = (w - dw) / 2f, top = (h - dh) / 2f;
+            canvas.drawBitmap(photo, new Rect(0, 0, photo.getWidth(), photo.getHeight()),
+                    new RectF(left, top, left + dw, top + dh), bitmapPaint);
+            // Dark readability scrim so the standby clock and actions stay legible.
+            paint.setShader(new LinearGradient(0, 0, 0, h,
+                    new int[]{0x70070711, 0x55070711, 0xc8070711},
+                    new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawRect(0, 0, w, h, paint);
+            return;
+        }
         boolean banner = w > h;
         int base = 0xff12111e;
         paint.setShader(new LinearGradient(0, 0, w, h * .58f,

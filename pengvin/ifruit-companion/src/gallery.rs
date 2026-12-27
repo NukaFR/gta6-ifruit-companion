@@ -164,13 +164,49 @@ fn saves_dir() -> Option<PathBuf> {
     saves_dir_from(xdg.as_deref(), home.as_deref())
 }
 
-/// Every phone photo, newest first.
-fn list_photos() -> Vec<Photo> {
-    let Some(saves) = saves_dir() else {
-        return Vec::new();
+/// Metadata returned by `GET /api/gallery`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PhotoMeta {
+    pub name: String,
+    pub mtime: u64,
+    pub size: u64,
+}
+
+/// Validates a Snapmatic save record name (`GA8...` or `GA411...` with digits/underscores only).
+pub fn is_valid_photo_name(name: &str) -> bool {
+    let suffix = if let Some(rest) = name.strip_prefix("GA411") {
+        rest
+    } else if let Some(rest) = name.strip_prefix("GA8") {
+        rest
+    } else {
+        return false;
     };
+    !suffix.is_empty()
+        && suffix.len() <= 48
+        && suffix.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+}
+
+/// Extracts the embedded JPEG payload from a `GA8*` / `GA411*` save record.
+pub fn extract_jpeg(bytes: &[u8]) -> Option<&[u8]> {
+    let start = bytes.windows(3).position(|w| w == [0xff, 0xd8, 0xff])?;
+    let tail = &bytes[start..];
+    if tail.len() < 64 {
+        return None;
+    }
+    let end = tail
+        .windows(2)
+        .rposition(|w| w == [0xff, 0xd9])
+        .map_or(tail.len(), |pos| pos + 2);
+    if !(64..=4 * 1024 * 1024).contains(&end) {
+        return None;
+    }
+    Some(&tail[..end])
+}
+
+/// Every phone photo, newest first.
+fn list_photos_in(saves: &Path) -> Vec<Photo> {
     let mut photos = Vec::new();
-    for title in fs::read_dir(&saves).into_iter().flatten().flatten() {
+    for title in fs::read_dir(saves).into_iter().flatten().flatten() {
         let storage = title.path().join("storage");
         let Ok(entries) = fs::read_dir(&storage) else {
             continue;
@@ -178,9 +214,7 @@ fn list_photos() -> Vec<Photo> {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if !(name.starts_with("GA8")
-                && name[3..].bytes().all(|b| b.is_ascii_digit() || b == b'_'))
-            {
+            if !is_valid_photo_name(name) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
@@ -209,11 +243,69 @@ fn list_photos() -> Vec<Photo> {
     photos
 }
 
-/// Decodes a GA8 record's JPEG into the card (covered and centred) and the square full image.
+/// Every phone photo, newest first.
+fn list_photos() -> Vec<Photo> {
+    let Some(saves) = saves_dir() else {
+        return Vec::new();
+    };
+    list_photos_in(&saves)
+}
+
+fn api_list_from(photos: &[Photo]) -> Vec<PhotoMeta> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for photo in photos {
+        let Some(name) = photo.path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !seen.insert(name.to_owned()) {
+            continue;
+        }
+        out.push(PhotoMeta {
+            name: name.to_owned(),
+            mtime: (photo.stamp.0 / 1_000_000_000) as u64,
+            size: photo.stamp.1,
+        });
+        if out.len() >= 200 {
+            break;
+        }
+    }
+    out
+}
+
+fn api_read_jpeg_from(photos: &[Photo], name: &str) -> Option<Vec<u8>> {
+    if !is_valid_photo_name(name) {
+        return None;
+    }
+    let photo = photos
+        .iter()
+        .find(|p| p.path.file_name().and_then(|n| n.to_str()) == Some(name))?;
+    let meta = fs::metadata(&photo.path).ok()?;
+    if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = fs::read(&photo.path).ok()?;
+    extract_jpeg(&bytes).map(|slice| slice.to_vec())
+}
+
+/// Lists up to 200 Snapmatic photos for `GET /api/gallery` (newest first, deduplicated).
+pub fn api_list() -> Vec<PhotoMeta> {
+    api_list_from(&list_photos())
+}
+
+/// Reads the JPEG bytes for one validated Snapmatic photo name.
+pub fn api_read_jpeg(name: &str) -> Option<Vec<u8>> {
+    if !is_valid_photo_name(name) {
+        return None;
+    }
+    api_read_jpeg_from(&list_photos(), name)
+}
+
+/// Decodes a GA8/GA411 record's JPEG into the card (covered and centred) and the square full image.
 fn decode_photo(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
     let bytes = fs::read(path).ok()?;
-    let start = bytes.windows(3).position(|w| w == [0xff, 0xd8, 0xff])?;
-    let img = image::load_from_memory_with_format(&bytes[start..], image::ImageFormat::Jpeg)
+    let jpeg = extract_jpeg(&bytes)?;
+    let img = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
         .ok()?
         .to_rgba8();
     let (w, h) = (img.width().max(1), img.height().max(1));
@@ -861,6 +953,62 @@ mod tests {
             Some(home_saves.clone())
         );
         assert_eq!(saves_dir_from(None, home.to_str()), Some(home_saves));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn validates_photo_names_and_rejects_traversal() {
+        assert!(is_valid_photo_name("GA8123456"));
+        assert!(is_valid_photo_name("GA411_0001"));
+        assert!(is_valid_photo_name("GA8_1"));
+        assert!(!is_valid_photo_name("GA8"));
+        assert!(!is_valid_photo_name("GA411"));
+        assert!(!is_valid_photo_name("../GA81"));
+        assert!(!is_valid_photo_name("GA8/1"));
+        assert!(!is_valid_photo_name("GA8\\1"));
+        assert!(!is_valid_photo_name("GA81.jpg"));
+        assert!(!is_valid_photo_name("GA81\0"));
+        assert!(!is_valid_photo_name("foo"));
+        assert!(!is_valid_photo_name(&format!("GA8{}", "1".repeat(49))));
+    }
+
+    #[test]
+    fn extracts_jpeg_payload_and_serves_temp_gallery() {
+        let mut raw = vec![0x41, 0x53, 0x41, 0x56]; // ASAV prefix
+        raw.extend_from_slice(&[0u8; 24]);
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe0];
+        jpeg.extend_from_slice(&[0x11; 80]);
+        jpeg.extend_from_slice(&[0xff, 0xd9]);
+        raw.extend_from_slice(&jpeg);
+        raw.extend_from_slice(&[0xaa; 12]);
+        assert_eq!(extract_jpeg(&raw), Some(jpeg.as_slice()));
+        assert_eq!(extract_jpeg(&[0u8; 100]), None);
+        assert_eq!(extract_jpeg(&[0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]), None);
+
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("ifruit-gallery-api-{}-{nanos}", std::process::id()));
+        let s1 = base.join("title1/storage");
+        let s2 = base.join("title2/storage");
+        fs::create_dir_all(&s1).unwrap();
+        fs::create_dir_all(&s2).unwrap();
+        fs::write(s1.join("GA411_1"), &raw).unwrap();
+        fs::write(s2.join("GA411_1"), &raw).unwrap();
+        fs::write(s1.join("GA8123"), &raw).unwrap();
+        fs::write(s1.join("ignored.txt"), &raw).unwrap();
+
+        let photos = list_photos_in(&base);
+        let list = api_list_from(&photos);
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|p| p.name == "GA411_1"));
+        assert!(list.iter().any(|p| p.name == "GA8123"));
+        assert_eq!(api_read_jpeg_from(&photos, "GA411_1"), Some(jpeg.clone()));
+        assert_eq!(api_read_jpeg_from(&photos, "../GA411_1"), None);
+        assert_eq!(api_read_jpeg_from(&photos, "missing"), None);
 
         let _ = fs::remove_dir_all(&base);
     }

@@ -6,7 +6,7 @@ Streams the title’s native `512×1024` in-game iFruit phone screen to the pair
 
 - PengVIn with Mod ABI `1.4` or newer (uses the Screens ABI to capture the native phone texture without network access inside the title). Direct attachments use the shared detour API in ABI 1.6 and title 1.0.2.1. Composed phone apps require the phone API (ABI 1.7+) and a compatible post-paint renderer. Without these observers, the native phone still works.
 - A trusted private IPv4 network or Tailscale. The mod starts the bundled native relay through PengVIn’s network-enabled programs API. Source builds need Go 1.23+.
-- The Android companion APK (`iFruitCompanion.apk` v0.7.0).
+- The Android companion APK (`iFruitCompanion.apk` v0.8.0).
 - Optional: write access to `/dev/uinput` on Linux for phone camera gyro aiming, shutter (`take`), and zoom (`zoom_in` / `zoom_out`). Without `/dev/uinput` access, those endpoints return `503 Service Unavailable` (`uinput_unavailable`); all other phone features keep working.
 
 ## Standby notices
@@ -144,7 +144,7 @@ While the title loads, the bundled relay sends a keepalive every second until th
 
 Keep pairing credentials private. With write access to `/dev/uinput`, anyone with those credentials can control the virtual mouse while the title has focus and the phone camera is active.
 
-## Pair with Android v0.7.0
+## Pair with Android v0.8.0
 
 1. Enable the mod and start the game. Keep the package’s `network = true` declaration.
 2. Scan the QR in the PC browser, or open [desktop setup](http://127.0.0.1:18767/) while playing to get a new one. Verify the displayed network.

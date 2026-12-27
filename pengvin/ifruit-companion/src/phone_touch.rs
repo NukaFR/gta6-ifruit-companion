@@ -30,6 +30,8 @@ use pengvin_mod::hooks::Regs;
 /// The host, installed once in [`install_phone`]; title memory and calls go through it.
 static HOST: OnceLock<Host> = OnceLock::new();
 /// Shared companion bridge, used to enqueue UI-thread touch actions immediately.
+#[path = "handset_observer.rs"]
+pub(crate) mod observer;
 static BRIDGE: OnceLock<Arc<Bridge>> = OnceLock::new();
 /// The title image's base address (`host.title_base()`).
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
@@ -2558,6 +2560,7 @@ pub(crate) unsafe fn install_phone(host: Host, bridge: Arc<Bridge>) -> bool {
             return false;
         }
     }
+    observer::install(host, base);
     set_touch(true);
     INSTALLED.store(true, Ordering::Release);
     HOOK_GATE.store(1, Ordering::Release);

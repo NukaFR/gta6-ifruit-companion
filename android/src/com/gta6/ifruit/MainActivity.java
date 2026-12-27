@@ -59,7 +59,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private final Runnable longPress = this::hold;
     private PhoneScreen screen;
     private TouchOverlayView overlay;
-    private View standby, handle, controls, sheet;
+    private View standby, handle, controls, sheet, captureToast;
+    private Wallpaper standbyWallpaper;
+    private GalleryOverlay galleryOverlay;
+    private final Runnable hideCaptureToast = this::hideToast;
     private StandbyNotices notices;
     private LiveNotice liveNotice;
     private PhonePreview preview;
@@ -68,7 +71,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private TextView statusText, stats, setupMsg;
     private ScrollView setup;
     private EditText host, token, pin;
-    private CheckBox natural, haptics, sounds, hints, portrait, legacy;
+    private CheckBox natural, haptics, sounds, hints, portrait, phoneWeaponChk, legacy;
     private TextView gestureHint, viewOnlyLabel;
     private EditText phoneText;
     private EditText catalogText;
@@ -118,8 +121,40 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private static final int[] FPS_PRESETS = {60, 30, 15};
     private static final int[] QUALITY_PRESETS = {45, 62, 82};
     private SensorManager sensors;
-    private Sensor rotationSensor;
+    private Sensor rotationSensor, gyroSensor, linearAccelSensor;
     private float[] rotationMatrix;
+    private float[] weaponMatrix, weaponAngles;
+    private final PhoneWeaponSensor weaponSensor = new PhoneWeaponSensor();
+    private boolean phoneWeaponPref = true;
+    private volatile boolean weaponListening;
+    private volatile long weaponRoute;
+    private final SensorEventListener weaponListener = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent ev) {
+            if (!weaponListening || !hasWindowFocus() || cameraMode || editing) return;
+            float[] v = ev.values;
+            if (v == null || v.length < 3) return;
+            long t = now();
+            PhoneWeaponSensor.Sample sample = null;
+            int type = ev.sensor.getType();
+            if (type == Sensor.TYPE_GAME_ROTATION_VECTOR || type == Sensor.TYPE_ROTATION_VECTOR) {
+                if (weaponMatrix == null) weaponMatrix = new float[9];
+                if (weaponAngles == null) weaponAngles = new float[3];
+                SensorManager.getRotationMatrixFromVector(weaponMatrix, v);
+                SensorManager.getOrientation(weaponMatrix, weaponAngles);
+                sample = weaponSensor.onOrientation(t, -weaponAngles[0], -weaponAngles[1], weaponAngles[2]);
+            } else if (type == Sensor.TYPE_GYROSCOPE) {
+                sample = weaponSensor.onGyro(t, v[0], v[1], v[2]);
+            } else if (type == Sensor.TYPE_LINEAR_ACCELERATION) {
+                weaponSensor.onLinearAccel(t, v[0], v[1], v[2]);
+            }
+            if (sample != null) sendWeaponMotion(sample);
+        }
+        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    };
+    private final Handset.Gyro yawFilter = new Handset.Gyro(), pitchFilter = new Handset.Gyro();
+    private long lastSensor;
+    private boolean stabilize;
+    private CheckBox handset, smooth;
     private float lastYaw, lastPitch, gyroDx, gyroDy;
     private long lastGyroSend, lastPollAt;
     private final Object gyroLock = new Object();
@@ -148,6 +183,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             float pitch = (float) Math.asin(Math.max(-1f, Math.min(1f, fz)));
             if (!haveOrientation) {
                 lastYaw = yaw; lastPitch = pitch; haveOrientation = true;
+                lastSensor = ev.timestamp;
+                yawFilter.reset(); pitchFilter.reset();
                 return;
             }
             float dyaw = yaw - lastYaw;
@@ -155,7 +192,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             else if (dyaw < -Math.PI) dyaw += (float)(2 * Math.PI);
             float dpitch = pitch - lastPitch;
             lastYaw = yaw; lastPitch = pitch;
-            if (Math.abs(dyaw) > 0.7f || Math.abs(dpitch) > 0.7f) return;
+            float dt = (ev.timestamp - lastSensor) * 1e-9f;
+            lastSensor = ev.timestamp;
+            if (Math.abs(dyaw) > 0.7f || Math.abs(dpitch) > 0.7f || dt > .2f) {
+                yawFilter.reset(); pitchFilter.reset();
+                return;
+            }
+            if (stabilize) {
+                dyaw = yawFilter.step(dyaw * Handset.yawWeight(fz), dt);
+                dpitch = pitchFilter.step(dpitch, dt);
+            }
             gyroDx += -dyaw * GYRO_PX_PER_RAD * gyroGain;
             gyroDy += -dpitch * GYRO_PX_PER_RAD * gyroGain;
             long t = now();
@@ -192,6 +238,13 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         audio = new PhoneAudio(getWindow().getDecorView(), () ->
                 hapticsEnabled && liveScreen() && !editing && !sleeping && !cameraMode
                         && screen.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK));
+        standbyWallpaper = findViewById(R.id.standbyWallpaper);
+        captureToast = findViewById(R.id.captureToast);
+        Bitmap cachedWall = GalleryOverlay.loadCachedWallpaper(this);
+        if (cachedWall != null && standbyWallpaper != null) standbyWallpaper.setPhoto(cachedWall);
+        galleryOverlay = new GalleryOverlay(this, (bitmap, name) -> {
+            if (standbyWallpaper != null) standbyWallpaper.setPhoto(bitmap);
+        });
         NoticeState noticeState = new NoticeState();
         notices = new StandbyNotices(standby, audio, promptSender, noticeState, () -> {
             if (sleeping && !editing && hasWindowFocus()) beginViewing(true);
@@ -215,6 +268,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         sounds = findViewById(R.id.chkSounds);
         hints = findViewById(R.id.chkOverlay);
         portrait = findViewById(R.id.chkLockPortrait);
+        handset = findViewById(R.id.chkHandset);
+        smooth = findViewById(R.id.chkSmooth);
+        phoneWeaponChk = findViewById(R.id.chkPhoneWeapon);
         connect = findViewById(R.id.connectBtn);
         density = getResources().getDisplayMetrics().density;
         viewOnlyLabel = new TextView(this);
@@ -250,6 +306,24 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             }
         });
         findViewById(R.id.standbySetup).setOnClickListener(v -> showSetup());
+        findViewById(R.id.standbyGallery).setOnClickListener(v -> openGallery());
+        findViewById(R.id.standbyMessages).setOnClickListener(v -> quickMessages());
+        findViewById(R.id.btnGallery).setOnClickListener(v -> openGallery());
+        findViewById(R.id.camGallery).setOnClickListener(v -> openGallery());
+        findViewById(R.id.toastSave).setOnClickListener(v -> {
+            hideToast();
+            send("A");
+        });
+        findViewById(R.id.toastRetake).setOnClickListener(v -> {
+            hideToast();
+            send("B");
+        });
+        findViewById(R.id.btnResetWallpaper).setOnClickListener(v -> {
+            GalleryOverlay.clearCachedWallpaper(this);
+            if (standbyWallpaper != null) standbyWallpaper.setPhoto(null);
+            Toast.makeText(this, "Standby wallpaper reset", Toast.LENGTH_SHORT).show();
+        });
+        findViewById(R.id.btnUnpair).setOnClickListener(v -> confirmUnpair());
         handle.setOnClickListener(v -> openControls());
         handle.setOnTouchListener((v, e) -> {
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN) handleY = e.getY();
@@ -475,6 +549,9 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        HandsetService.foreground = true;
+        if (prefs.getBoolean("handset", false)) HandsetService.connect(this);
+        driveTick.run();
         applyPreferences();
         if (!editing && !sleeping) beginViewing();
         else if (!editing) listenOnStandby(null);
@@ -483,9 +560,12 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override protected void onPause() {
         resumed = false;
+        HandsetService.foreground = false;
+        main.removeCallbacks(driveTick);
         notices.interruptPromptTap();
         audio.release();
         stopGyro();
+        stopWeaponSensors();
         pairingAttempt++;
         connect.setEnabled(true);
         endSession(true);
@@ -494,6 +574,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
 
     @Override protected void onDestroy() {
         main.removeCallbacksAndMessages(null);
+        if (galleryOverlay != null) galleryOverlay.destroy();
         polls.shutdownNow();
         promptSender.shutdownNow();
         // Do not interrupt a pending stow when the activity is finishing.
@@ -507,7 +588,8 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         // may share a route, so retire the finger and its hold timer first.
         // A raw cancellation runs ahead of B on the same command queue.
         cancelGesture();
-        if (controls.getVisibility() == View.VISIBLE) closeControls();
+        if (galleryOverlay != null && galleryOverlay.isOpen()) galleryOverlay.close();
+        else if (controls.getVisibility() == View.VISIBLE) closeControls();
         else if (editing && Config.configured(this)) {
             pairingAttempt++;
             beginViewing();
@@ -533,6 +615,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (focused) {
             immersive();
             if (cameraMode) startGyro();
+            updateWeaponSensors();
             refreshLiveNotice();
         } else {
             liveNotice.clear();
@@ -542,6 +625,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
             cancelGesture();
             // A dialog or system shade can take focus without pausing us.
             if (cameraMode) stopGyro();
+            stopWeaponSensors();
         }
     }
 
@@ -560,12 +644,15 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     }
 
     private void applyPreferences() {
+        stabilize = prefs.getBoolean("smooth_camera", true);
         touch.setNaturalScroll(Config.naturalScroll(this));
         overlay.setOverlayEnabled(Config.showOverlay(this));
         hapticsEnabled = Config.hapticsEnabled(this);
+        phoneWeaponPref = Config.phoneWeaponEnabled(this);
         audio.enable(Config.soundsEnabled(this));
         setRequestedOrientation(Config.lockPortrait(this) ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        updateWeaponSensors();
     }
 
     private void setTicket(String code) {
@@ -597,6 +684,10 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         sounds.setChecked(Config.soundsEnabled(this));
         hints.setChecked(Config.showOverlay(this));
         portrait.setChecked(Config.lockPortrait(this));
+        handset.setChecked(prefs.getBoolean("handset", false));
+        smooth.setChecked(prefs.getBoolean("smooth_camera", true));
+        phoneWeaponChk.setChecked(Config.phoneWeaponEnabled(this));
+        stopWeaponSensors();
         setupMsg.setVisibility(View.GONE);
         connect.setEnabled(true);
         setup.setVisibility(View.VISIBLE);
@@ -639,7 +730,16 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     if (attempt != pairingAttempt || !editing || !resumed) return;
                     Config.save(this, p.host, p.token, p.pin, legacyQuery);
                     Config.savePrefs(this, natural.isChecked(), haptics.isChecked(), sounds.isChecked(),
-                            hints.isChecked(), portrait.isChecked());
+                            hints.isChecked(), portrait.isChecked(), phoneWeaponChk.isChecked());
+                    prefs.edit().putBoolean("smooth_camera", smooth.isChecked())
+                            .putBoolean("handset", handset.isChecked()).apply();
+                    stopService(new Intent(this, HandsetService.class));
+                    if (handset.isChecked()) {
+                        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
+                                android.Manifest.permission.POST_NOTIFICATIONS) != 0)
+                            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 808);
+                        else HandsetService.connect(this);
+                    }
                     applyPreferences();
                     beginViewing();
                 });
@@ -652,6 +752,29 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 });
             }
         });
+    }
+
+    private final Runnable driveTick = new Runnable() {
+        public void run() {
+            if (!resumed) return;
+            TextView label = findViewById(R.id.driveInfo);
+            String info = HandsetService.directions();
+            label.setVisibility(info.isEmpty() ? View.GONE : View.VISIBLE);
+            label.setText(info);
+            main.postDelayed(this, 500);
+        }
+    };
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != 808) return;
+        if (getSystemService(android.app.NotificationManager.class).areNotificationsEnabled()) {
+            if (resumed && prefs.getBoolean("handset",false)) HandsetService.connect(this);
+        } else {
+            prefs.edit().putBoolean("handset", false).apply();
+            android.widget.Toast.makeText(this, "Alerts off. Enable notifications in Android settings.",
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
     }
 
     private void hideKeyboard() {
@@ -744,6 +867,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         cameraMode = false;
         if (cameraBar != null) cameraBar.setVisibility(View.GONE);
         stopGyro();
+        stopWeaponSensors();
         main.removeCallbacks(pollRunnable);
         main.removeCallbacks(staleTouchPoll);
         main.removeCallbacks(watchdog);
@@ -803,6 +927,14 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                     updateControlFeedback(false);
                 });
             }
+            @Override public void onWeaponHit(WsClient owner, float strength) {
+                main.post(() -> {
+                    if (owner != wsClient || session != current || !hasWindowFocus()) return;
+                    if (hapticsEnabled && screen != null) {
+                        screen.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    }
+                });
+            }
             @Override public void onStatus(WsClient owner, CompanionClient.Status s) {
                 main.post(() -> {
                     // A close can transfer this socket while the push is queued.
@@ -856,6 +988,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
                 main.post(() -> {
                     if (owner != wsClient || session != current) return;
                     wsOpen = open;
+                    updateWeaponSensors();
                     if (!open) {
                         preview.clear();
                         closeCatalogSearch();
@@ -1050,6 +1183,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (s.ws && wsClient == null && current.client.authHeader != null) startWs(current);
         else if (!s.ws) notices.stop();
         applyCameraMode(s.camera && canTouch() && standby.getVisibility() != View.VISIBLE);
+        updateWeaponSensors();
         updateConfigButtons(s);
         if (s.callHandoff && wsClient != null && wsClient.currentStatus(s)) {
             // Yield only the video. The host requires a fresh standby prompt
@@ -1614,8 +1748,89 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         if (on) {
             handle.setVisibility(View.GONE);
             cancelGesture();
+            stopWeaponSensors();
             startGyro();
-        } else if (liveScreen()) handle.setVisibility(View.VISIBLE);
+        } else {
+            hideToast();
+            if (liveScreen()) handle.setVisibility(View.VISIBLE);
+            updateWeaponSensors();
+        }
+    }
+
+    private void showCaptureToast() {
+        if (captureToast == null) return;
+        main.removeCallbacks(hideCaptureToast);
+        captureToast.setVisibility(View.VISIBLE);
+        main.postDelayed(hideCaptureToast, 5000);
+    }
+
+    private void hideToast() {
+        main.removeCallbacks(hideCaptureToast);
+        if (captureToast != null) captureToast.setVisibility(View.GONE);
+    }
+
+    private CompanionClient activeOrSavedClient() {
+        if (session != null) return session.client;
+        if (!Config.configured(this)) return null;
+        return new CompanionClient(Config.host(this), Config.token(this),
+                Config.pin(this), Config.legacyQuery(this));
+    }
+
+    private void openGallery() {
+        CompanionClient client = activeOrSavedClient();
+        if (client == null) {
+            showSetup();
+            return;
+        }
+        closeControls();
+        galleryOverlay.open(client);
+    }
+
+    private void quickMessages() {
+        if (!Config.configured(this)) {
+            showSetup();
+            return;
+        }
+        feedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        CompanionClient client = activeOrSavedClient();
+        commands.execute(() -> {
+            try {
+                if (client != null) client.quickMessages();
+            } catch (Exception ignored) {}
+        });
+        if (sleeping || session == null) {
+            if (session != null) endSession(false);
+            beginViewing();
+        }
+    }
+
+    private void confirmUnpair() {
+        new AlertDialog.Builder(this)
+                .setTitle("Unpair all devices?")
+                .setMessage("This rotates pairing credentials on your PC and disconnects every phone.")
+                .setPositiveButton("Unpair", (d, w) -> {
+                    CompanionClient client = activeOrSavedClient();
+                    setupMsg.setVisibility(View.VISIBLE);
+                    setupMsg.setText("Unpairing…");
+                    commands.execute(() -> {
+                        try {
+                            if (client != null) client.unpair();
+                        } catch (Exception ignored) {}
+                        main.post(() -> {
+                            stopService(new Intent(this, HandsetService.class));
+                            prefs.edit().putBoolean("handset", false).apply();
+                            Config.clearCredentials(this);
+                            token.setText("");
+                            pin.setText("");
+                            endSession(false);
+                            setupMsg.setText("All devices unpaired. Pair again to reconnect.");
+                            showSetup();
+                            setupMsg.setVisibility(View.VISIBLE);
+                        });
+                    });
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void startGyro() {
@@ -1641,6 +1856,55 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
         haveOrientation = false;
         gyroDx = gyroDy = 0f;
         stopLook();
+    }
+
+    private void updateWeaponSensors() {
+        PhoneSession current = session;
+        CompanionClient.Status s = current == null ? null : current.status;
+        boolean want = phoneWeaponPref && resumed && !editing && hasWindowFocus() && !cameraMode
+                && wsOpen && s != null && s.phoneWeapon && s.phoneVisible && !s.stowing;
+        if (!want) {
+            stopWeaponSensors();
+            return;
+        }
+        weaponRoute = s.inputRoute();
+        if (weaponListening) return;
+        if (sensors == null) sensors = getSystemService(SensorManager.class);
+        if (sensors == null) return;
+        if (rotationSensor == null) {
+            rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+            if (rotationSensor == null) rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        }
+        if (gyroSensor == null) gyroSensor = sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        if (linearAccelSensor == null) linearAccelSensor = sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
+        if (rotationSensor == null && gyroSensor == null) return;
+        weaponSensor.reset(now());
+        boolean any = false;
+        if (rotationSensor != null)
+            any |= sensors.registerListener(weaponListener, rotationSensor, SensorManager.SENSOR_DELAY_GAME, 0);
+        if (gyroSensor != null)
+            any |= sensors.registerListener(weaponListener, gyroSensor, SensorManager.SENSOR_DELAY_GAME, 0);
+        if (linearAccelSensor != null)
+            any |= sensors.registerListener(weaponListener, linearAccelSensor, SensorManager.SENSOR_DELAY_GAME, 0);
+        weaponListening = any;
+    }
+
+    private void stopWeaponSensors() {
+        if (weaponListening && sensors != null) {
+            sensors.unregisterListener(weaponListener);
+        }
+        weaponListening = false;
+        weaponRoute = 0L;
+    }
+
+    private void sendWeaponMotion(PhoneWeaponSensor.Sample sample) {
+        if (!wsOpen) return;
+        long route = weaponRoute;
+        String json = sample.toJson(route);
+        lookExecutor.execute(() -> {
+            WsClient ws = wsClient;
+            if (ws != null && weaponListening) ws.sendPhoneMotion(json);
+        });
     }
 
     private void stopLook() {
@@ -1706,6 +1970,7 @@ public final class MainActivity extends Activity implements MjpegStream.Listener
     private void cameraAction(String action) {
         if (!cameraMode || !hasWindowFocus() || !canTouch()) return;
         feedback(HapticFeedbackConstants.CLOCK_TICK);
+        if ("take".equals(action)) showCaptureToast();
         PhoneSession current = session;
         long queuedAt = now(), route = cameraRoute, generation = gyroGeneration;
         commands.execute(() -> {

@@ -54,4 +54,4 @@ fi
     --out iFruitCompanion.apk "$OUT/aligned.apk"
 
 echo "Built $PWD/iFruitCompanion.apk"
-"$BT/aapt2" dump badging iFruitCompanion.apk | head -4
+"$BT/aapt2" dump badging iFruitCompanion.apk | sed -n "1,4p"

@@ -451,6 +451,22 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             backend.close()
             await backend.wait_closed()
 
+    def test_pwa_assets_routes_and_https_qr(self):
+        self.assertIn("/api/gallery", relay.COMPANION_ROUTES["GET"])
+        self.assertIn("/api/gallery/photo", relay.COMPANION_ROUTES["GET"])
+        self.assertIn("/api/unpair", relay.COMPANION_ROUTES["POST"])
+        self.assertIn("/api/quick/messages", relay.COMPANION_ROUTES["POST"])
+        self.assertIn("worker-src 'self'", relay.WEB_COMPANION_CSP)
+        self.assertIn(b"iFruit Companion", relay.local_static_response("/manifest.json"))
+        sw = relay.local_static_response("/sw.js")
+        self.assertIn(b"Service-Worker-Allowed: /", sw)
+        self.assertIn(b"skipWaiting", sw)
+        self.assertIn(b"<svg", relay.local_static_response("/icon.svg"))
+        base, web_url, android_url = relay.format_qr_urls("192.168.1.9", 8768, "tok", "1234", scheme="https")
+        self.assertEqual(base, "https://192.168.1.9:8768")
+        self.assertTrue(web_url.startswith("https://192.168.1.9:8768/#"))
+        self.assertIn("https%3A%2F%2F192.168.1.9%3A8768", android_url)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,7 @@
 #[path = "cues.rs"]
 pub(crate) mod cues;
+#[path = "handset.rs"]
+pub(crate) mod handset;
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -15,7 +17,7 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener as Listener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 #[cfg(windows)]
@@ -44,7 +46,7 @@ use crate::{HEIGHT, WIDTH};
 #[cfg(windows)]
 pub const VERSION: &str = match option_env!("IFRUIT_PLUGIN_VERSION") {
     Some(version) => version,
-    None => "0.7.0",
+    None => "0.8.0",
 };
 #[cfg(unix)]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -141,6 +143,7 @@ impl Config {
 
 #[derive(Deserialize)]
 struct Request {
+    key: Option<String>,
     t: Option<String>,
     pin: Option<String>,
     btn: Option<String>,
@@ -159,6 +162,8 @@ struct Request {
     dy: Option<f32>,
     fps: Option<u32>,
     quality: Option<u8>,
+    name: Option<String>,
+    download: Option<u8>,
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     vk: Option<u32>,
 }
@@ -374,6 +379,8 @@ pub struct PendingControls {
     pub queue: VecDeque<Control>,
     pub ready: bool,
     pub opening_until: Option<Instant>,
+    pub quick_messages_until: Option<Instant>,
+    pub quick_messages_select_at: Option<Instant>,
 }
 
 impl PendingControls {
@@ -395,6 +402,7 @@ impl PendingControls {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatusSnapshot {
+    handset_epoch: u64,
     pub visible: bool,
     pub camera: bool,
     pub cell_cam: bool,
@@ -402,6 +410,7 @@ pub struct StatusSnapshot {
     pub ready: bool,
     pub first_person: bool,
     pub third_person_phone: bool,
+    pub phone_weapon: bool,
     pub stowing: bool,
     pub touch: bool,
     pub view_only: bool,
@@ -472,8 +481,12 @@ impl Pointer {
 }
 
 pub struct Bridge {
+    pub(crate) events: handset::Handset,
     pub(crate) sounds: cues::Sounds,
-    pub(crate) config: Config,
+    pub(crate) config: RwLock<Config>,
+    config_path: Option<PathBuf>,
+    pub(crate) auth_epoch: AtomicU64,
+    pub(crate) auth_tx: watch::Sender<u64>,
     pub commands: Mutex<PendingControls>,
     // The HTTP fallback can take over a gesture before the old socket closes.
     pointer: Mutex<Pointer>,
@@ -508,6 +521,12 @@ pub struct Bridge {
     pub first_person_active: AtomicBool,
     pub stay_third_person: AtomicBool,
     pub third_person_hooked: AtomicBool,
+    pub phone_weapon_enabled: AtomicBool,
+    pub phone_weapon_hooked: AtomicBool,
+    #[cfg(unix)]
+    pub(crate) weapon: Arc<crate::phone_weapon::WeaponState>,
+    #[cfg(unix)]
+    pub(crate) weapon_hits: tokio::sync::broadcast::Sender<f32>,
     pub stow_active: AtomicBool,
     pub suppress_latch: AtomicBool,
     pub suppress_until_ms: AtomicU64,
@@ -530,9 +549,22 @@ pub struct Bridge {
 }
 
 impl Bridge {
+    #[cfg(test)]
     pub fn new(config: Config) -> Self {
+        Self::create(config, None)
+    }
+
+    pub fn with_config_path(config: Config, path: PathBuf) -> Self {
+        Self::create(config, Some(path))
+    }
+
+    fn create(config: Config, config_path: Option<PathBuf>) -> Self {
         let (latest, _) = watch::channel(None);
+        let (auth_tx, _) = watch::channel(0);
+        #[cfg(unix)]
+        let (weapon_hits, _) = tokio::sync::broadcast::channel(8);
         let initial_status = StatusSnapshot {
+            handset_epoch: 0,
             visible: false,
             camera: false,
             cell_cam: false,
@@ -540,6 +572,7 @@ impl Bridge {
             ready: false,
             first_person: false,
             third_person_phone: false,
+            phone_weapon: false,
             stowing: false,
             touch: false,
             view_only: false,
@@ -575,7 +608,11 @@ impl Bridge {
         };
         let (status_tx, _) = watch::channel(initial_status);
         Self {
-            config,
+            events: Default::default(),
+            config: RwLock::new(config),
+            config_path,
+            auth_epoch: AtomicU64::new(0),
+            auth_tx,
             pointer: Mutex::default(),
             #[cfg(unix)]
             grid: Mutex::default(),
@@ -605,6 +642,8 @@ impl Bridge {
                 queue: VecDeque::with_capacity(MAX_QUEUE_LEN),
                 ready: false,
                 opening_until: None,
+                quick_messages_until: None,
+                quick_messages_select_at: None,
             }),
             latest,
             #[cfg(unix)]
@@ -639,6 +678,12 @@ impl Bridge {
             first_person_active: AtomicBool::new(false),
             stay_third_person: AtomicBool::new(true),
             third_person_hooked: AtomicBool::new(false),
+            phone_weapon_enabled: AtomicBool::new(false),
+            phone_weapon_hooked: AtomicBool::new(false),
+            #[cfg(unix)]
+            weapon: Arc::new(crate::phone_weapon::WeaponState::new()),
+            #[cfg(unix)]
+            weapon_hits,
             stow_active: AtomicBool::new(false),
             suppress_latch: AtomicBool::new(false),
             viewer_last_ms: AtomicU64::new(0),
@@ -803,6 +848,7 @@ impl Bridge {
         #[cfg(windows)]
         let text_input = false;
         StatusSnapshot {
+            handset_epoch: self.events.epoch(),
             visible,
             camera,
             cell_cam,
@@ -826,6 +872,9 @@ impl Bridge {
             first_person: self.first_person_active.load(Ordering::Relaxed),
             third_person_phone: self.stay_third_person.load(Ordering::Relaxed)
                 && self.third_person_hooked.load(Ordering::Relaxed),
+            phone_weapon: cfg!(unix)
+                && self.phone_weapon_enabled.load(Ordering::Relaxed)
+                && self.phone_weapon_hooked.load(Ordering::Relaxed),
             stowing,
             menu_touch,
             confirm_touch: confirm_touch || gallery,
@@ -903,6 +952,57 @@ impl Bridge {
         });
     }
 
+    fn authorized(&self, headers: &HeaderMap, query: &Request) -> bool {
+        let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+        request_authorized(headers, query, &cfg)
+    }
+
+    pub(crate) fn raw_authorized(&self, headers: &HeaderMap, raw_query: Option<&str>) -> bool {
+        let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+        raw_request_authorized(headers, raw_query, &cfg)
+    }
+
+    /// Generates and persists fresh credentials, revoking all active streams and sockets.
+    pub fn rotate_credentials(&self) -> Result<(), String> {
+        let next = Config::generate()?;
+        if let Some(path) = &self.config_path {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("create {}: {e}", parent.display()))?;
+            }
+            let json = serde_json::to_string_pretty(&next)
+                .map_err(|e| format!("serialize companion config: {e}"))?;
+            let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+            let _ = fs::remove_file(&tmp);
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            options.mode(0o600);
+            let write_res = options.open(&tmp).and_then(|mut f| {
+                f.write_all(json.as_bytes())
+                    .and_then(|()| f.write_all(b"\n"))
+            });
+            if let Err(e) = write_res {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("write {}: {e}", path.display()));
+            }
+            fs::rename(&tmp, path).map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                format!("replace {}: {e}", path.display())
+            })?;
+            let mut paired_os = path.as_os_str().to_owned();
+            paired_os.push(".paired");
+            let _ = fs::remove_file(PathBuf::from(paired_os));
+        }
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = next;
+        let epoch = self.auth_epoch.fetch_add(1, Ordering::Release) + 1;
+        let _ = self.auth_tx.send(epoch);
+        self.latest.send_replace(None);
+        Ok(())
+    }
+
     pub fn status_json(&self) -> Value {
         let snap = self.status_snapshot();
         let frames = self.frames.load(Ordering::Relaxed);
@@ -919,6 +1019,8 @@ impl Bridge {
             "ws": true,
             "config": true,
             "header_auth": true,
+            "unpair": true,
+            "quick_messages": true,
             "touch": snap.touch,
             "view_only": snap.view_only,
             "native_waiting": snap.native_waiting,
@@ -944,6 +1046,7 @@ impl Bridge {
             "game_hooked": snap.ready,
             "first_person": snap.first_person,
             "third_person_phone": snap.third_person_phone,
+            "phone_weapon": snap.phone_weapon,
             "stowing": snap.stowing,
             "stream_fps": snap.stream_fps,
             "jpeg_quality": snap.jpeg_quality,
@@ -972,6 +1075,8 @@ impl Bridge {
             }
             status
         };
+        let mut status = status;
+        self.events.write(&mut status);
         status
     }
 
@@ -1074,6 +1179,8 @@ impl Bridge {
         pending.next_route();
         pending.queue.clear();
         pending.opening_until = None;
+        pending.quick_messages_until = None;
+        pending.quick_messages_select_at = None;
         pending.list_back = None;
         self.stow_active.store(false, Ordering::Release);
         if active {
@@ -1147,6 +1254,8 @@ impl Bridge {
         pending.editor = matches!(route, Route::Editor { .. }).then_some(route);
         pending.queue.clear();
         pending.opening_until = None;
+        pending.quick_messages_until = None;
+        pending.quick_messages_select_at = None;
         pending.ready = false;
         self.stow_active.store(false, Ordering::Relaxed);
         let mut pointer = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
@@ -1432,35 +1541,38 @@ impl Bridge {
                 .unwrap_or_else(|e| e.into_inner())
                 .interrupt_return();
         }
-        let queue = &mut pending.queue;
         if controls == [Control::Stow] {
             // A fast wake/lock pair can arrive entirely between game ticks.
-            queue.clear();
+            pending.queue.clear();
+            pending.quick_messages_until = None;
+            pending.quick_messages_select_at = None;
             self.stow_active
                 .store(visible || opening, Ordering::Relaxed);
             if visible || opening {
-                queue.push_back(Control::Stow);
+                pending.queue.push_back(Control::Stow);
             }
             return Ok(Json(
                 json!({"ok": true, "stowing": true, "phone_visible": visible}),
             ));
         }
         // New actions cancel both a pending first Esc and subsequent retries.
-        queue.retain(|c| *c != Control::Stow);
+        pending.queue.retain(|c| *c != Control::Stow);
         // Older clients wake with a single Up. Mark that intent at receipt:
         // Up in an existing swipe sequence must never reopen a closed phone.
         if controls == [Control::Open]
             || (!visible && matches!(controls, [Control::Button(0x26, _)]))
         {
             if !visible && !opening {
-                queue.clear();
-                queue.push_back(Control::Open);
+                pending.queue.clear();
+                pending.queue.push_back(Control::Open);
             }
             self.stow_active.store(false, Ordering::Relaxed);
-            return Ok(Json(json!({"ok": true, "queued": queue.len()})));
+            return Ok(Json(json!({"ok": true, "queued": pending.queue.len()})));
         }
-        if enqueue_controls(queue, controls, replace || manual_back) {
-            let queued = queue.len();
+        pending.quick_messages_until = None;
+        pending.quick_messages_select_at = None;
+        if enqueue_controls(&mut pending.queue, controls, replace || manual_back) {
+            let queued = pending.queue.len();
             if manual_back {
                 #[cfg(unix)]
                 {
@@ -1518,12 +1630,53 @@ fn rejected() -> Response {
         .into_response()
 }
 
+async fn handset_route(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if header_credentials(&headers).is_none() || !bridge.authorized(&headers, &req) {
+        return rejected();
+    }
+    let key = req.key.unwrap_or_default();
+    let permitted = || {
+        let now = Instant::now();
+        #[cfg(unix)]
+        if bridge.call_available() && bridge.calls.permits(&key, now) {
+            return true;
+        }
+        bridge.events.permits(&key, now)
+    };
+    if permitted() {
+        let copy = key.clone();
+        if let Ok(Some(bytes)) = tokio::task::spawn_blocking(move || handset::load(&copy)).await
+            && permitted()
+            && bytes.len() <= 1024 * 1024
+        {
+            let mime = if key.starts_with("ring") {
+                "audio/ogg"
+            } else {
+                "image/png"
+            };
+            return (
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                bytes,
+            )
+                .into_response();
+        }
+    }
+    CommandError(StatusCode::NOT_FOUND, "media_unavailable").into_response()
+}
+
 async fn status(
     State(bridge): State<Arc<Bridge>>,
     headers: HeaderMap,
     Query(req): Query<Request>,
 ) -> Response {
-    if !request_authorized(&headers, &req, &bridge.config) {
+    if !bridge.authorized(&headers, &req) {
         return rejected();
     }
     Json(bridge.status_json()).into_response()
@@ -1536,10 +1689,12 @@ async fn status(
 struct ViewerStream {
     frames: Option<WatchStream<Option<Bytes>>>,
     bridge: Arc<Bridge>,
+    auth_epoch: u64,
 }
 
 impl ViewerStream {
     fn new(bridge: Arc<Bridge>) -> Self {
+        let auth_epoch = bridge.auth_epoch.load(Ordering::Acquire);
         let frames = {
             let _pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
             WatchStream::new(bridge.latest.subscribe())
@@ -1547,6 +1702,7 @@ impl ViewerStream {
         Self {
             frames: Some(frames),
             bridge,
+            auth_epoch,
         }
     }
 }
@@ -1599,6 +1755,9 @@ impl tokio_stream::Stream for ViewerStream {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
+        if self.bridge.auth_epoch.load(Ordering::Acquire) != self.auth_epoch {
+            return std::task::Poll::Ready(None);
+        }
         std::pin::Pin::new(self.frames.as_mut().expect("stream is live until drop")).poll_next(cx)
     }
 }
@@ -1608,7 +1767,7 @@ async fn stream(
     headers: HeaderMap,
     Query(req): Query<Request>,
 ) -> Response {
-    if !request_authorized(&headers, &req, &bridge.config) {
+    if !bridge.authorized(&headers, &req) {
         return rejected();
     }
     let frames = ViewerStream::new(bridge).filter_map(|frame| frame.map(Ok::<_, Infallible>));
@@ -1634,7 +1793,7 @@ async fn input(
     headers: HeaderMap,
     Query(req): Query<Request>,
 ) -> Response {
-    if !request_authorized(&headers, &req, &bridge.config) {
+    if !bridge.authorized(&headers, &req) {
         return rejected();
     }
     let ms = req
@@ -1656,7 +1815,7 @@ async fn input_seq(
     headers: HeaderMap,
     Query(req): Query<Request>,
 ) -> Response {
-    if !request_authorized(&headers, &req, &bridge.config) {
+    if !bridge.authorized(&headers, &req) {
         return rejected();
     }
     let ms = req.ms.unwrap_or(DEFAULT_BUTTON_MS);
@@ -1681,7 +1840,7 @@ async fn unlock(
     headers: HeaderMap,
     Query(req): Query<Request>,
 ) -> Response {
-    if !request_authorized(&headers, &req, &bridge.config) {
+    if !bridge.authorized(&headers, &req) {
         return rejected();
     }
     let resp = bridge.command(Control::Open);
@@ -1694,7 +1853,7 @@ async fn lock(
     headers: HeaderMap,
     Query(req): Query<Request>,
 ) -> Response {
-    if !request_authorized(&headers, &req, &bridge.config) {
+    if !bridge.authorized(&headers, &req) {
         return rejected();
     }
     let resp = bridge.command(Control::Stow);
@@ -1707,13 +1866,119 @@ async fn resync(
     headers: HeaderMap,
     Query(req): Query<Request>,
 ) -> Response {
-    if !request_authorized(&headers, &req, &bridge.config) {
+    if !bridge.authorized(&headers, &req) {
         return rejected();
     }
     // Replay the current part even when no new screen read is due. Dropping it
     // here can leave a viewer of a completely static screen waiting forever.
     bridge.latest.send_if_modified(|frame| frame.is_some());
     Json::<Value>(json!({"ok": true})).into_response()
+}
+
+pub(crate) fn apply_quick_messages(bridge: &Bridge) -> CommandResult {
+    let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(unix)]
+    if pending.call_only {
+        return Err(CommandError(StatusCode::CONFLICT, "phone_call_active"));
+    }
+    #[cfg(unix)]
+    if bridge.vise_overlay.load(Ordering::Acquire) {
+        return Err(CommandError(StatusCode::CONFLICT, "phone_app_view_only"));
+    }
+    let loaded = bridge.ready.load(Ordering::Relaxed);
+    if !loaded || !pending.ready {
+        let reason = if loaded { "unfocused" } else { "loading" };
+        return Err(CommandError(StatusCode::SERVICE_UNAVAILABLE, reason));
+    }
+    if bridge.camera_active.load(Ordering::Acquire) {
+        return Err(CommandError(StatusCode::CONFLICT, "camera_active"));
+    }
+    if bridge.visible.load(Ordering::Relaxed) && !bridge.app_screen.load(Ordering::Acquire) {
+        return Ok(Json(json!({"ok": true, "already_open": true})));
+    }
+    if pending.opening_until.is_none() {
+        pending.queue.clear();
+        pending.queue.push_back(Control::Open);
+    }
+    pending.quick_messages_until = Some(Instant::now() + Duration::from_millis(2500));
+    pending.quick_messages_select_at = None;
+    bridge.stow_active.store(false, Ordering::Relaxed);
+    Ok(Json(json!({"ok": true, "opening": "messages"})))
+}
+
+async fn quick_messages_route(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !bridge.authorized(&headers, &req) {
+        return rejected();
+    }
+    let resp = apply_quick_messages(&bridge).into_response();
+    bridge.notify_status();
+    resp
+}
+
+async fn unpair_route(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !bridge.authorized(&headers, &req) {
+        return rejected();
+    }
+    match bridge.rotate_credentials() {
+        Ok(()) => Json(json!({"ok": true, "unpaired": true})).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": err})),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(any(unix, feature = "gallery"))]
+async fn gallery_list_route(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !bridge.authorized(&headers, &req) {
+        return rejected();
+    }
+    Json(crate::gallery::api_list()).into_response()
+}
+
+#[cfg(any(unix, feature = "gallery"))]
+async fn gallery_photo_route(
+    State(bridge): State<Arc<Bridge>>,
+    headers: HeaderMap,
+    Query(req): Query<Request>,
+) -> Response {
+    if !bridge.authorized(&headers, &req) {
+        return rejected();
+    }
+    let Some(name) = req
+        .name
+        .as_deref()
+        .filter(|n| crate::gallery::is_valid_photo_name(n))
+    else {
+        return CommandError(StatusCode::BAD_REQUEST, "invalid_photo").into_response();
+    };
+    let Some(jpeg) = crate::gallery::api_read_jpeg(name) else {
+        return CommandError(StatusCode::NOT_FOUND, "photo_not_found").into_response();
+    };
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/jpeg")
+        .header(header::CACHE_CONTROL, "no-store");
+    if req.download == Some(1) {
+        let disposition = format!("attachment; filename=\"iFruit_{name}.jpg\"");
+        builder = builder.header(header::CONTENT_DISPOSITION, disposition);
+    }
+    builder
+        .body(Body::from(jpeg))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 pub(crate) fn apply_config(bridge: &Bridge, fps: Option<u32>, quality: Option<u8>) -> Value {
@@ -1742,7 +2007,7 @@ async fn config_route(
     headers: HeaderMap,
     Query(req): Query<Request>,
 ) -> Response {
-    if !request_authorized(&headers, &req, &bridge.config) {
+    if !bridge.authorized(&headers, &req) {
         return rejected();
     }
     Json(apply_config(&bridge, req.fps, req.quality)).into_response()
@@ -1778,7 +2043,7 @@ async fn look(
     headers: HeaderMap,
     Query(req): Query<Request>,
 ) -> Response {
-    if !request_authorized(&headers, &req, &bridge.config) {
+    if !bridge.authorized(&headers, &req) {
         return rejected();
     }
     let (Some(dx), Some(dy)) = (req.dx, req.dy) else {
@@ -1812,6 +2077,42 @@ pub(crate) fn apply_look(
         .camera
         .look(bridge, dx.clamp(-4000.0, 4000.0), dy.clamp(-4000.0, 4000.0))
         .map_err(camera_error)
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_phone_motion(
+    bridge: &Bridge,
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
+    swing: bool,
+    sx: f32,
+    sy: f32,
+    strength: f32,
+    route_id: Option<u32>,
+) -> bool {
+    if !bridge.ready.load(Ordering::Relaxed)
+        || !bridge.window_focused.load(Ordering::Relaxed)
+        || !bridge.visible.load(Ordering::Acquire)
+        || !bridge.phone_weapon_enabled.load(Ordering::Relaxed)
+        || !bridge.phone_weapon_hooked.load(Ordering::Relaxed)
+        || bridge.camera_active.load(Ordering::Acquire)
+        || bridge.cell_cam_active.load(Ordering::Acquire)
+        || bridge.stow_active.load(Ordering::Acquire)
+        || bridge.vise_overlay.load(Ordering::Acquire)
+    {
+        return false;
+    }
+    if let Some(sent) = route_id {
+        let pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
+        if sent != pending.route() {
+            return false;
+        }
+    }
+    bridge
+        .weapon
+        .update_motion(crate::mono_ms(), yaw, pitch, roll, swing, sx, sy, strength)
 }
 
 pub(crate) fn apply_camera_action(
@@ -1863,7 +2164,7 @@ async fn camera_action(
     headers: HeaderMap,
     Query(req): Query<Request>,
 ) -> Response {
-    if !request_authorized(&headers, &req, &bridge.config) {
+    if !bridge.authorized(&headers, &req) {
         return rejected();
     }
     let action = req.action.as_deref().unwrap_or_default();
@@ -2262,9 +2563,7 @@ fn apply_touch(
     } = event;
     // Hold the route lock through dispatch, including cancellation. Lock
     // order is the same as switch_route (commands, pointer, handset).
-    let pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
-    #[cfg(unix)]
-    let mut pending = pending;
+    let mut pending = bridge.commands.lock().unwrap_or_else(|e| e.into_inner());
     if route_id.is_some_and(|sent| sent != pending.route()) {
         // The switch already cancelled this contact. Acknowledge its
         // cleanup without touching the new owner's pointer.
@@ -2395,6 +2694,10 @@ fn apply_touch(
             .interrupt_return();
     }
     if let Some((x, y, down)) = point {
+        if down {
+            pending.quick_messages_until = None;
+            pending.quick_messages_select_at = None;
+        }
         #[cfg(windows)]
         if bridge.app_screen.load(Ordering::Acquire) {
             return Ok(Json(json!({"ok":true,"touch":false})));
@@ -2481,7 +2784,7 @@ async fn touch(
     headers: HeaderMap,
     Query(req): Query<Request>,
 ) -> Response {
-    if !request_authorized(&headers, &req, &bridge.config) {
+    if !bridge.authorized(&headers, &req) {
         return rejected();
     }
     apply_touch(
@@ -2548,6 +2851,7 @@ impl RunningServer {
             .map_err(|e| e.to_string())?;
         let app = Router::new()
             .route("/api/status", get(status))
+            .route("/api/handset", get(handset_route))
             .route("/api/input", post(input))
             .route("/api/input/seq", post(input_seq))
             .route("/api/touch", post(touch))
@@ -2557,9 +2861,15 @@ impl RunningServer {
             .route("/api/lock", post(lock))
             .route("/api/resync", post(resync))
             .route("/api/config", post(config_route))
+            .route("/api/unpair", post(unpair_route))
+            .route("/api/quick/messages", post(quick_messages_route))
             .route("/api/ws", get(crate::ws::upgrade))
-            .route("/stream", get(stream))
-            .with_state(bridge);
+            .route("/stream", get(stream));
+        #[cfg(any(unix, feature = "gallery"))]
+        let app = app
+            .route("/api/gallery", get(gallery_list_route))
+            .route("/api/gallery/photo", get(gallery_photo_route));
+        let app = app.with_state(bridge);
         let (stop, done) = oneshot::channel();
         let task = thread::Builder::new()
             .name("ifruit-http".into())
@@ -4210,7 +4520,7 @@ mod tests {
         let request = |key| {
             Query(
                 serde_json::from_value(json!({
-                    "t":bridge.config.token,"pin":bridge.config.pin,"route_id":startup,
+                    "t":bridge.config.read().unwrap().token,"pin":bridge.config.read().unwrap().pin,"route_id":startup,
                     "btn":key,"keys":key,"replace":1
                 }))
                 .unwrap(),
@@ -4481,7 +4791,7 @@ mod tests {
         assert!(bridge.pop_command().is_none());
         assert!(socket.send(event(active(), 1)).is_ok());
         let request: Request = serde_json::from_value(json!({
-            "t":bridge.config.token,"pin":bridge.config.pin,
+            "t":bridge.config.read().unwrap().token,"pin":bridge.config.read().unwrap().pin,
             "route_id":current,"wheel":1
         }))
         .unwrap();
@@ -4672,8 +4982,8 @@ mod tests {
         let request = || {
             Query(
                 serde_json::from_value(json!({
-                    "t": bridge.config.token,
-                    "pin": bridge.config.pin,
+                    "t": bridge.config.read().unwrap().token,
+                    "pin": bridge.config.read().unwrap().pin,
                     "x": 0.2, "y": 0.3, "down": 1
                 }))
                 .unwrap(),
@@ -4807,7 +5117,7 @@ mod tests {
             let bridge = Arc::clone(&bridge);
             let query = Query(
                 serde_json::from_value(json!({
-                    "t": bridge.config.token, "pin": bridge.config.pin,
+                    "t": bridge.config.read().unwrap().token, "pin": bridge.config.read().unwrap().pin,
                     "action": action, "dx": 1.0, "dy": 2.0, "route_id": route
                 }))
                 .unwrap(),
@@ -4910,7 +5220,7 @@ mod tests {
         let connect = || {
             let query = Query(
                 serde_json::from_value(json!({
-                    "t": bridge.config.token, "pin": bridge.config.pin
+                    "t": bridge.config.read().unwrap().token, "pin": bridge.config.read().unwrap().pin
                 }))
                 .unwrap(),
             );
@@ -5631,8 +5941,8 @@ mod tests {
         let look_q = |b: &Bridge| {
             Query(
                 serde_json::from_value(json!({
-                    "t": b.config.token,
-                    "pin": b.config.pin,
+                    "t": b.config.read().unwrap().token,
+                    "pin": b.config.read().unwrap().pin,
                     "dx": 10.0,
                     "dy": -5.0,
                 }))
@@ -5642,8 +5952,8 @@ mod tests {
         let action_q = |b: &Bridge, action: &str| {
             Query(
                 serde_json::from_value(json!({
-                    "t": b.config.token,
-                    "pin": b.config.pin,
+                    "t": b.config.read().unwrap().token,
+                    "pin": b.config.read().unwrap().pin,
                     "action": action,
                 }))
                 .unwrap(),
@@ -5764,8 +6074,8 @@ mod tests {
         bridge.camera_active.store(true, Ordering::Relaxed);
         let query = Query(
             serde_json::from_value(json!({
-                "t": bridge.config.token,
-                "pin": bridge.config.pin,
+                "t": bridge.config.read().unwrap().token,
+                "pin": bridge.config.read().unwrap().pin,
                 "action": "key",
                 "vk": 0x41,
             }))
@@ -5788,9 +6098,13 @@ mod tests {
         let mut bearer = HeaderMap::new();
         bearer.insert(
             header::AUTHORIZATION,
-            format!("Bearer {}:{}", bridge.config.token, bridge.config.pin)
-                .parse()
-                .unwrap(),
+            format!(
+                "Bearer {}:{}",
+                bridge.config.read().unwrap().token,
+                bridge.config.read().unwrap().pin
+            )
+            .parse()
+            .unwrap(),
         );
         assert_eq!(
             status(State(Arc::clone(&bridge)), bearer, empty_q)
@@ -5810,8 +6124,14 @@ mod tests {
         );
 
         let mut custom = HeaderMap::new();
-        custom.insert("x-ifruit-token", bridge.config.token.parse().unwrap());
-        custom.insert("x-ifruit-pin", bridge.config.pin.parse().unwrap());
+        custom.insert(
+            "x-ifruit-token",
+            bridge.config.read().unwrap().token.parse().unwrap(),
+        );
+        custom.insert(
+            "x-ifruit-pin",
+            bridge.config.read().unwrap().pin.parse().unwrap(),
+        );
         let rx = bridge.status_tx.subscribe();
         let cfg_q = Query(serde_json::from_value(json!({"fps": 120, "quality": 10})).unwrap());
         assert_eq!(
@@ -5823,5 +6143,196 @@ mod tests {
         assert_eq!(bridge.stream_fps.load(Ordering::Relaxed), 60);
         assert_eq!(bridge.jpeg_quality.load(Ordering::Relaxed), 35);
         assert!(rx.has_changed().unwrap());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn unpair_rotates_credentials_and_terminates_active_streams() {
+        let dir = std::env::temp_dir().join(format!(
+            "ifruit-unpair-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("companion.json");
+        let (cfg, _) = Config::load_or_create(&cfg_path).unwrap();
+        let old_token = cfg.token.clone();
+        let old_pin = cfg.pin.clone();
+        let paired_marker = dir.join("companion.json.paired");
+        fs::write(&paired_marker, b"marker").unwrap();
+
+        let bridge = Arc::new(Bridge::with_config_path(cfg, cfg_path.clone()));
+        let auth_rx = bridge.auth_tx.subscribe();
+        let mut viewer = ViewerStream::new(Arc::clone(&bridge));
+
+        let mut old_headers = HeaderMap::new();
+        old_headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {old_token}:{old_pin}").parse().unwrap(),
+        );
+        let empty = Query(serde_json::from_value(json!({})).unwrap());
+        assert_eq!(
+            unpair_route(State(Arc::clone(&bridge)), old_headers.clone(), empty)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert!(!paired_marker.exists());
+        assert!(auth_rx.has_changed().unwrap());
+        let saved: Config = serde_json::from_slice(&fs::read(&cfg_path).unwrap()).unwrap();
+        assert_ne!(saved.token, old_token);
+
+        let empty = Query(serde_json::from_value(json!({})).unwrap());
+        assert_eq!(
+            status(State(Arc::clone(&bridge)), old_headers, empty)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let mut new_headers = HeaderMap::new();
+        new_headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}:{}", saved.token, saved.pin)
+                .parse()
+                .unwrap(),
+        );
+        let empty = Query(serde_json::from_value(json!({})).unwrap());
+        assert_eq!(
+            status(State(Arc::clone(&bridge)), new_headers, empty)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+
+        assert!(viewer.next().await.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn handset_requires_bearer_and_live_key() {
+        let (bridge, q) = paired();
+        let mut h = HeaderMap::new();
+        h.insert(header::AUTHORIZATION, "invalid".parse().unwrap());
+        assert_eq!(
+            handset_route(State(bridge.clone()), h.clone(), q)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let auth = {
+            let cfg = bridge.config.read().unwrap();
+            format!("Bearer {}:{}", cfg.token, cfg.pin)
+        };
+        h.insert(header::AUTHORIZATION, auth.parse().unwrap());
+        for key in ["../audio.rpf", "ring1", "0000000000000000"] {
+            let q = Query(serde_json::from_value(json!({"key":key})).unwrap());
+            assert_eq!(
+                handset_route(State(bridge.clone()), h.clone(), q)
+                    .await
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn gallery_routes_enforce_auth_and_reject_traversal() {
+        let (bridge, query) = paired();
+        assert_eq!(
+            gallery_list_route(
+                State(Arc::clone(&bridge)),
+                HeaderMap::new(),
+                Query(serde_json::from_value(json!({})).unwrap())
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            gallery_list_route(State(Arc::clone(&bridge)), HeaderMap::new(), query)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let (tok, pin) = {
+            let cfg = bridge.config.read().unwrap();
+            (cfg.token.clone(), cfg.pin.clone())
+        };
+        let bad_q = Query(
+            serde_json::from_value(json!({"t": tok, "pin": pin, "name": "../secret"})).unwrap(),
+        );
+        assert_eq!(
+            gallery_photo_route(State(Arc::clone(&bridge)), HeaderMap::new(), bad_q)
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn quick_messages_arms_wake_and_delayed_select_and_cancels_on_stow() {
+        let (bridge, _) = paired();
+        assert!(apply_quick_messages(&bridge).is_ok());
+        assert_eq!(bridge.pop_command(), Some(Control::Open));
+        assert!(
+            bridge
+                .commands
+                .lock()
+                .unwrap()
+                .quick_messages_until
+                .is_some()
+        );
+
+        let mut q = InputQueue::new(Instant::now());
+        let t0 = Instant::now();
+        let mut keys = Vec::new();
+        q.tick(
+            t0,
+            |k, d| {
+                keys.push((k, d));
+                true
+            },
+            &bridge,
+            true,
+            true,
+            true,
+        );
+        assert!(
+            bridge
+                .commands
+                .lock()
+                .unwrap()
+                .quick_messages_select_at
+                .is_some()
+        );
+        q.tick(
+            t0 + Duration::from_millis(200),
+            |k, d| {
+                keys.push((k, d));
+                true
+            },
+            &bridge,
+            true,
+            true,
+            true,
+        );
+        assert_eq!(keys, vec![(0x0D, true)]);
+
+        assert!(apply_quick_messages(&bridge).is_ok());
+        bridge.commands.lock().unwrap().queue.clear();
+        bridge.set_visible(false);
+        assert!(apply_quick_messages(&bridge).is_ok());
+        assert!(bridge.try_enqueue(&[Control::Stow], false).is_ok());
+        assert!(
+            bridge
+                .commands
+                .lock()
+                .unwrap()
+                .quick_messages_until
+                .is_none()
+        );
     }
 }

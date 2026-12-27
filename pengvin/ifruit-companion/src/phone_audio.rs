@@ -204,6 +204,7 @@ unsafe extern "C" fn after(user: usize, op: u64, args: *const u64, argc: u32, re
 pub(crate) struct PhoneAudio {
     api: NativeWatchApi,
     handles: [AtomicU64; OPS.len()],
+    ui: [AtomicU64; 2],
     shared: Arc<Shared>,
     trace: Option<Host>,
 }
@@ -211,13 +212,33 @@ pub(crate) struct PhoneAudio {
 impl PhoneAudio {
     pub(crate) fn install(host: Host) -> Self {
         let trace = std::env::var_os("IFRUIT_TRACE_PHONE_CUES").is_some_and(|v| v == "1");
-        Self::listen(host.raw().native_watch, trace.then_some(host))
+        let audio = Self::listen(host.raw().native_watch, trace.then_some(host));
+        let api = audio.api;
+        use crate::phone_touch::observer::{UI_EVENTS, observe};
+        for (hash, slot) in UI_EVENTS.into_iter().zip(&audio.ui) {
+            let desc = NativeWatchDesc {
+                size: NativeWatchDesc::SIZE_V1_6,
+                hash,
+                pre: Some(observe),
+                post: None,
+                user: 0,
+            };
+            // SAFETY: the descriptor is copied and the handle retired by shutdown.
+            let handle = unsafe { (api.watch)(api.ctx, &desc) };
+            if handle == 0 {
+                host.log(LogLevel::Info, "iFruit UI observer unavailable");
+                break;
+            }
+            slot.store(handle, Ordering::Release);
+        }
+        audio
     }
 
     fn listen(api: NativeWatchApi, trace: Option<Host>) -> Self {
         let audio = Self {
             api,
             handles: [const { AtomicU64::new(0) }; OPS.len()],
+            ui: Default::default(),
             shared: Arc::default(),
             trace,
         };
@@ -261,6 +282,9 @@ impl PhoneAudio {
                 continue;
             }
             let cue = played.cue();
+            if played.bank == RINGTONES && RINGS.contains(&played.name) {
+                crate::phone_touch::observer::ring(played.name);
+            }
             if let Some(host) = self.trace {
                 let kind = if cue.is_some() { "mapped" } else { "unmapped" };
                 host.log(
@@ -278,7 +302,7 @@ impl PhoneAudio {
     }
 
     pub(crate) fn shutdown(&self) {
-        for handle in self.handles.iter().rev() {
+        for handle in self.handles.iter().chain(&self.ui).rev() {
             let id = handle.swap(0, Ordering::AcqRel);
             if id != 0 {
                 // SAFETY: outside callbacks, unwatch waits for in-flight calls.

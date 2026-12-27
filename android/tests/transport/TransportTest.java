@@ -680,6 +680,12 @@ public final class TransportTest {
                 field.routeId = 8;
                 String insert = "{\"t\":\"phone_text\",\"action\":\"insert\",\"text\":\"café\",\"route_id\":8}";
                 assert !ws.sendEdit(8, field, insert, () -> true) : "HTTP snapshot armed typing";
+                CompanionClient.Status stale = new CompanionClient.Status();
+                stale.gameCall = CompanionClient.Notice.from(1,900,"call","Marina","");
+                stale.gameMessage = CompanionClient.Notice.from(2,900,"sms","Marina","Hello");
+                stale.drive = "Driving";
+                ws.receiveStatus(stale, 1200);
+                assert stale.gameCall == null && stale.gameMessage == null && stale.drive.isEmpty();
                 ws.receiveStatus(field, 0);
                 assert !ws.sendEdit(8, field, insert, () -> false) : "inactive field";
                 assert !ws.sendEdit(8, page, insert, () -> true) : "gesture page armed typing";

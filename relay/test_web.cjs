@@ -861,3 +861,68 @@ for (const [app,status] of [['view-only',{...normal,view_only:true}], ['touch me
     assert.deepEqual(p.sent.map(m => m.down), [1, 0]);
   });
 }
+
+test('capture toast appears on photo, dispatches Save/Retake, and hides on camera exit', async () => {
+  const p = page(); p.open();
+  p.message({...normal, camera:true});
+  assert.ok(p.ids['capture-toast'].hidden);
+  p.cameras.take.click();
+  assert.ok(!p.ids['capture-toast'].hidden);
+  p.ids['toast-save'].click();
+  assert.ok(p.ids['capture-toast'].hidden);
+  assert.deepEqual(p.sent.slice(-2), [{t:'camera', action:'take'}, {t:'input', btn:'A'}]);
+  p.cameras.take.click();
+  p.ids['toast-retake'].click();
+  assert.deepEqual(p.sent.at(-1), {t:'input', btn:'B'});
+  p.cameras.take.click();
+  await p.advance(5001);
+  assert.ok(p.ids['capture-toast'].hidden);
+  p.cameras.take.click();
+  p.message({...normal, camera:false});
+  assert.ok(p.ids['capture-toast'].hidden);
+});
+
+test('quick messages, live FPS/RTT stats, gallery auth, unpair, and pill nav', async () => {
+  const p = page(async url => {
+    if (url === '/api/gallery') return {ok:true, json:async () => ({photos:[{name:'GA8_12'}, {name:'../bad'}]})};
+    if (url === '/api/unpair') return {ok:true, json:async () => ({ok:true})};
+    return null;
+  });
+  p.open();
+  p.ids['standby-messages'].click({stopPropagation() {}});
+  assert.deepEqual(p.sent.at(-1), {t:'quick_messages'});
+
+  // Live FPS computed from frames delta over >=500ms
+  p.message({t:'status', phone_visible:true, frames:100, stream_fps:60, jpeg_quality:62});
+  await p.advance(1000);
+  p.message({t:'status', phone_visible:true, frames:130, stream_fps:60, jpeg_quality:62});
+  assert.match(p.ids.stats.textContent, /30 fps/);
+
+  // Gallery fetches with Authorization header, never embeds token in URL
+  await p.ids['btn-gallery'].click();
+  const galReq = p.requests.find(r => r.url === '/api/gallery');
+  assert.ok(galReq && galReq.options.headers.Authorization);
+  assert.equal(p.ids['gallery-msg'].textContent, '1 photos');
+
+  // Pill nav mode: tap = Back, swipe up >24px = sheet, long-press 400ms = Stow
+  p.ids['btn-nav-style'].click();
+  assert.equal(p.ids['btn-nav-style'].textContent, 'Pill');
+  p.sent.length = 0;
+  p.ids.handle.pointerdown({clientY:700});
+  p.ids.handle.pointerup({clientY:695});
+  assert.deepEqual(p.sent.at(-1), {t:'input', btn:'B'});
+  p.ids.handle.pointerdown({clientY:700});
+  p.ids.handle.pointermove({clientY:660});
+  p.ids.handle.pointerup({clientY:660});
+  assert.ok(!p.ids['sheet-bg'].hidden);
+  p.ids['sheet-bg'].classList.add('hidden');
+  p.ids.handle.pointerdown({clientY:700});
+  await p.advance(420);
+  p.ids.handle.pointerup({clientY:700});
+  assert.deepEqual(p.sent.at(-1), {t:'lock'});
+
+  // Unpair clears credentials and opens setup
+  await p.ids['btn-unpair'].click();
+  assert.ok(p.requests.some(r => r.url === '/api/unpair' && r.options.method === 'POST'));
+  assert.ok(!p.ids.setup.hidden);
+});

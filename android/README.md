@@ -1,4 +1,4 @@
-# iFruit Companion — Android App (v0.7.0)
+# iFruit Companion — Android App (v0.8.0)
 
 Pure Java Android app (`minSdk 29`, `targetSdk 34`) built with Android SDK build tools only (no Gradle).
 
@@ -14,13 +14,27 @@ If the app supports **Rotate**, turning Android while the page is active also as
 
 On a supported PengVIn list, tap **Preview** on the bottom handle to see the highlighted item above the controls. The image is read-only. For lists that support browsing, use **Previous** and **Next** below the image to move the highlight one row at a time. The sheet stays open. Close it to see the whole list again. A live message takes priority on the handle. [Garage Lens setup](../pengvin/ifruit-companion/sdk/README.md#garage-lens) requires a separate build.
 
+## Android handset mode
+
+Open **Setup**, enable **Lock screen calls, texts and driving directions**, save the pairing and allow notifications. Use the current header-authenticated pairing. Legacy query mode keeps its existing foreground controls. The connected-device notification keeps a status connection open while you switch apps or lock the screen. It never opens the in-game phone or requests a video stream. Tap **Stop** to turn off background alerts. Removing the task also stops the service until you reopen the app.
+
+Android controls what appears on your lock screen. Alerts are private. Allow lock-screen content in your device settings if you want to see names, pictures and message text before unlocking. Calls use the Android notification surface and respect the system keyguard. They do not take over the display or place cellular calls.
+
+- **Game calls** use the call screen, the caller's texture ID and the player's observed ringtone. Use the game to answer a story call. Missing media falls back to a text card and the companion's built-in effect.
+- **PhoneComms on PengVIn** offers Answer, Decline, Hang up or Cancel while the host confirms a supported call. Scripts can supply a hexadecimal game texture ID in the contact avatar field. A standard incoming script call uses game ringtone 1. Arbitrary script audio paths stay on the PC.
+- **Messages** appear while the app is in the background. The native reader skips existing unread history and only forwards supported text labels. The in-app previews and timed responses remain available.
+- **Driving** shows a prompt to set a waypoint, then an arrow and straight-line distance relative to the player heading. Set the waypoint on the game map. The card clears on exit or loss of status.
+- **Camera** uses adaptive gyro smoothing by default. Tap the camera gear to adjust sensitivity. Clear **Stabilize gyro camera** in Setup for the original response. Touch panning remains available.
+
+The plugin reads the player's installed game assets on demand. It supports the retail 1.0.2.1 layouts. If automatic discovery fails, set the launcher environment variable `IFRUIT_GAME_DIR` to the directory containing `audio.rpf` and `data/ttdb/ui/ttdb_ui.ttpf` before starting the game. Only the authenticated current call can request its image or tone. Game art and audio stay out of the packages.
+
 ## Messages while using iFruit
 
 On PengVIn, supported phone notifications can appear in the unused space above or beside the live picture. If the picture fills the display, the controls handle shows a short preview. If a message is cut short, tap the handle while it is visible. The preview expands into the space above the controls and stays clear of the camera cutout. The game image and touch targets stay in place.
 
 Previews stay off the camera, protected screens and menus that are still loading. The same expiry time follows a message from the live screen to standby. A repeated status update never plays an alert sound. A mod can request a preview without vibration, even when the message still chimes. This leaves taps and later alerts unchanged.
 
-## Standby
+## In-app standby with background alerts off
 
 After you put iFruit away, leave the Android app open to see brief message previews and incoming call alerts from PengVIn. Texts can also appear on **Waiting for the game…** before you open iFruit for the first time. Long messages use the space between the clock and the wake prompt. Tap an ordinary preview to dismiss it on Android. The message stays unread or the call keeps ringing in the game. On standby, tap the wallpaper to wake iFruit.
 
@@ -34,7 +48,7 @@ Some mods also send timed requests. Read the message, scroll longer text and tap
 
 When PengVIn detects both a game ringtone and the matching phone state, the card reads **iFruit · Ringing…**. This preview lasts up to ten seconds and carries no caller information. PhoneComms can show a named caller when the mod explicitly identifies an incoming call.
 
-On a compatible host the standby screen keeps only an authenticated WebSocket open. It receives status updates without requesting video or keeping the screen awake. Leaving the app or entering Setup closes it and clears the preview. No system notifications or notification history are created. Older hosts and legacy query pairing keep the original offline standby screen.
+On a compatible host the standby screen keeps only an authenticated WebSocket open. It receives status updates without requesting video or keeping the screen awake. Leaving the app or entering Setup closes it and clears the preview. With handset alerts disabled, these previews stay in the app. With alerts enabled, the separate background service continues to receive calls, texts and driving updates. Older hosts and legacy query pairing keep the original offline standby screen.
 
 On a paired host that supports previews, the same connection carries alerts through wake and stow. An interrupted preview can return quietly after reconnecting until its original deadline. Tapping to dismiss keeps it hidden.
 

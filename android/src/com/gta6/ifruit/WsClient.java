@@ -24,10 +24,12 @@ final class WsClient implements Runnable {
     enum Delivery { NOT_SENT, SENT, UNKNOWN }
 
     interface Listener {
+        default boolean wantsPreview() { return true; }
         default void onError(WsClient owner, String reason) {}
         default void onStaleTouch(WsClient owner) {}
         default void onSound(WsClient owner, PhoneSound sound) {}
         default void onPreview(WsClient owner, byte[] packet) {}
+        default void onWeaponHit(WsClient owner, float strength) {}
         void onStatus(WsClient owner, CompanionClient.Status status);
         void onState(WsClient owner, boolean open);
     }
@@ -75,7 +77,13 @@ final class WsClient implements Runnable {
     }
 
     void receiveStatus(CompanionClient.Status status, long frameAge) {
-        if (frameAge < 0 || frameAge > 500) status.endedCallId = 0;
+        if (frameAge < 0 || frameAge > 500) {
+            status.endedCallId = 0;
+            status.gameCall = status.gameMessage = null;
+            status.drive = "";
+            status.inVehicle = false;
+        }
+        status.deliveryDelay = Math.max(0, frameAge);
         searchRoute = status.catalogSearch != null ? status.routeId : 0;
         editorRoute = status.textInput ? status.routeId : 0;
         status.phonePrompt = prompts.refresh(status.phonePrompt, status.receivedAt, frameAge);
@@ -157,6 +165,10 @@ final class WsClient implements Runnable {
     // Only a command known to have never reached write() may fall back to HTTP.
     boolean dispatch(String json) {
         return sendText(json) != Delivery.NOT_SENT;
+    }
+
+    boolean sendPhoneMotion(String json) {
+        return open && running && dispatch(json);
     }
 
     // A reconnect keeps this WsClient but creates a new server-side pointer.
@@ -260,7 +272,7 @@ final class WsClient implements Runnable {
                         + "Host: " + endpoint.authority + "\r\n"
                         + "Upgrade: websocket\r\n"
                         + "Connection: Upgrade\r\n"
-                        + "X-iFruit-Preview: 1\r\n"
+                        + (listener.wantsPreview() ? "X-iFruit-Preview: 1\r\n" : "")
                         + "Sec-WebSocket-Version: 13\r\n"
                         + "Sec-WebSocket-Key: " + wsKey + "\r\n"
                         + "Authorization: " + authHeader + "\r\n\r\n";
@@ -380,6 +392,10 @@ final class WsClient implements Runnable {
             } else if ("phone_ring_stop".equals(obj.opt("t"))) {
                 PhoneSound stop = PhoneSound.stopRing(obj.opt("id"), startedMs);
                 if (stop != null) listener.onSound(this, stop);
+            } else if ("weapon_hit".equals(obj.opt("t"))) {
+                double strength = obj.optDouble("strength", 0.5);
+                float clamped = Double.isFinite(strength) ? (float) Math.max(0.0, Math.min(1.0, strength)) : 0.5f;
+                listener.onWeaponHit(this, clamped);
             } else if ("error".equals(obj.optString("t", ""))) {
                 String reason = obj.optString("error", "declined");
                 // A scroll can replace the page before the same finger lifts.

@@ -38,6 +38,10 @@
 | **Touch-ready phone mods** | Direct touch, list scrolling, page swipes, and slider drags across popular VISE and PengVIn phone mods, with route-scoped input safety and **View only** protection for unsupported overlays. |
 | **One-scan QR and web client** | Each desktop package embeds the auto-managed relay and serves the signed Android APK straight from your PC (even offline). Scan one 5-minute QR to pair, or tap **Use the web companion** in any browser with zero install. |
 
+## Android handset mode
+
+[Set up Android lock-screen alerts and driving directions](android/README.md#android-handset-mode) to receive calls and texts while the app is in the background. Camera gyro smoothing is enabled by default. For supported incoming calls the desktop plugin can read the caller picture and ringtone directly from your installed game.
+
 ## Calls, notifications and timed requests
 
 Leave the paired Android app open after you put iFruit away. Standby keeps a lightweight authenticated WebSocket open with no video stream so calls, messages and timed requests arrive in real time without keeping the screen awake.

@@ -26,6 +26,16 @@ public final class Config {
     public static boolean soundsEnabled(Context c) { return prefs(c).getBoolean("phone_sounds", true); }
     public static boolean showOverlay(Context c) { return prefs(c).getBoolean("show_overlay", false); }
     public static boolean lockPortrait(Context c) { return prefs(c).getBoolean("lock_portrait", false); }
+    public static boolean phoneWeaponEnabled(Context c) { return prefs(c).getBoolean("phone_weapon", true); }
+    public static String wallpaperPhoto(Context c) { return prefs(c).getString("wallpaper_photo", ""); }
+
+    public static void setWallpaperPhoto(Context c, String name) {
+        prefs(c).edit().putString("wallpaper_photo", name == null ? "" : name).apply();
+    }
+
+    public static void clearCredentials(Context c) {
+        prefs(c).edit().remove("token").remove("pin").apply();
+    }
 
     public static boolean configured(Context c) {
         return !host(c).isEmpty() && !token(c).isEmpty();
@@ -42,12 +52,18 @@ public final class Config {
 
     public static void savePrefs(Context c, boolean naturalScroll, boolean haptics, boolean sounds,
                                  boolean showOverlay, boolean lockPortrait) {
+        savePrefs(c, naturalScroll, haptics, sounds, showOverlay, lockPortrait, phoneWeaponEnabled(c));
+    }
+
+    public static void savePrefs(Context c, boolean naturalScroll, boolean haptics, boolean sounds,
+                                 boolean showOverlay, boolean lockPortrait, boolean phoneWeapon) {
         prefs(c).edit()
                 .putBoolean("natural_scroll", naturalScroll)
                 .putBoolean("haptics", haptics)
                 .putBoolean("phone_sounds", sounds)
                 .putBoolean("show_overlay", showOverlay)
                 .putBoolean("lock_portrait", lockPortrait)
+                .putBoolean("phone_weapon", phoneWeapon)
                 .apply();
     }
 
@@ -58,18 +74,35 @@ public final class Config {
         public String pin = "";
     }
 
-    // A QR proposal is an exact local endpoint. Never resolve DNS, accept a redirect
-    // or allow a nested pairing URL to change where the ticket is redeemed.
+    // A QR proposal is an exact local endpoint (or HTTPS Tailscale MagicDNS). Never
+    // accept redirects or allow a nested pairing URL to change where the ticket is redeemed.
+    private static boolean isTailscaleHost(String host) {
+        if (host == null || host.length() > 253) return false;
+        String lower = host.toLowerCase(java.util.Locale.ROOT);
+        if (!lower.endsWith(".ts.net")) return false;
+        String[] labels = lower.split("[.]", -1);
+        if (labels.length < 4) return false;
+        for (String label : labels) {
+            if (!label.matches("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")) return false;
+        }
+        return true;
+    }
+
     private static boolean privateEndpoint(URI uri) {
-        String ip = uri.getHost();
-        if (ip == null || uri.getPort() < 1 || uri.getPort() > 65535
-                || !uri.toString().equals("http://" + ip + ":" + uri.getPort())) return false;
-        String[] parts = ip.split("[.]", -1);
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (scheme == null || host == null || uri.getPort() < 1 || uri.getPort() > 65535) return false;
+        if (!("http".equals(scheme) || "https".equals(scheme))) return false;
+        if (!uri.toString().equals(scheme + "://" + host + ":" + uri.getPort())) return false;
+        if (isTailscaleHost(host)) {
+            return "https".equals(scheme);
+        }
+        String[] parts = host.split("[.]", -1);
         if (parts.length != 4) return false;
         for (String part : parts)
             if (!part.matches("0|[1-9][0-9]{0,2}") || Integer.parseInt(part) > 255) return false;
         int first = Integer.parseInt(parts[0]), second = Integer.parseInt(parts[1]);
-        return first == 10 || ip.equals("127.0.0.1") || (first == 192 && second == 168)
+        return first == 10 || host.equals("127.0.0.1") || (first == 192 && second == 168)
                 || (first == 172 && second >= 16 && second <= 31)
                 || (first == 100 && second >= 64 && second <= 127);
     }

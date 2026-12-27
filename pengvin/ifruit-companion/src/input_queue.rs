@@ -93,8 +93,22 @@ impl InputQueue {
         let server::PendingControls {
             queue,
             opening_until,
+            quick_messages_until,
+            quick_messages_select_at,
             ..
         } = &mut *pending;
+        let app_screen = bridge.app_screen.load(Ordering::Acquire);
+        let camera_active = bridge.camera_active.load(Ordering::Acquire);
+        let stowing = bridge.stow_active.load(Ordering::Acquire);
+        if quick_messages_until.is_some_and(|end| now >= end)
+            || !ready
+            || stowing
+            || camera_active
+            || app_screen
+        {
+            *quick_messages_until = None;
+            *quick_messages_select_at = None;
+        }
         let wake_expired = opening_until.is_some_and(|end| now >= end);
         // Camera exit can swallow the next Up even after the hand is down.
         // Retry a still-unanswered conditional wake once. A lock, a visible
@@ -142,6 +156,17 @@ impl InputQueue {
         }
         if retry {
             queue.push_back(Control::Open);
+        }
+        if quick_messages_until.is_some() && visible && interactive_open && queue.is_empty() {
+            if let Some(select_at) = *quick_messages_select_at {
+                if now >= select_at {
+                    *quick_messages_until = None;
+                    *quick_messages_select_at = None;
+                    queue.push_back(Control::Button(0x0D, Duration::from_millis(65)));
+                }
+            } else {
+                *quick_messages_select_at = Some(now + Duration::from_millis(180));
+            }
         }
         let Some(control) = queue.front().copied() else {
             #[cfg(unix)]

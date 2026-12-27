@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -32,6 +33,73 @@ func private(ip netip.Addr) bool {
 	return ip.Is4() && (ip.IsPrivate() || tailnet.Contains(ip) || ip == netip.MustParseAddr("127.0.0.1"))
 }
 
+var (
+	setupState struct {
+		sync.Mutex
+		localURL string
+	}
+	virtualIfPrefixes = []string{
+		"docker", "veth", "br-", "virbr", "vbox", "vmware", "vmnet",
+		"hyper-v", "vethernet", "wsl", "podman", "cni", "flannel",
+		"loopback", "bluetooth", "npcap", "pseudo", "hamachi",
+		"zerotier", "openvpn", "nordlynx", "wg", "utun",
+	}
+)
+
+func setActiveLocalURL(url string) {
+	setupState.Lock()
+	setupState.localURL = url
+	setupState.Unlock()
+}
+
+func activeLocalURL() string {
+	setupState.Lock()
+	defer setupState.Unlock()
+	return setupState.localURL
+}
+
+func isTailscaleInterface(name string) bool {
+	n := strings.ToLower(name)
+	return strings.Contains(n, "tailscale") || strings.HasPrefix(n, "ts")
+}
+
+func isVirtualInterface(name string) bool {
+	if isTailscaleInterface(name) {
+		return false
+	}
+	n := strings.ToLower(name)
+	for _, p := range virtualIfPrefixes {
+		if strings.HasPrefix(n, p) || strings.Contains(n, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLocalPrivateIP(addr string) bool {
+	ip, err := netip.ParseAddr(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	if !private(ip) || ip.IsLoopback() {
+		return false
+	}
+	ifs, _ := net.Interfaces()
+	for _, i := range ifs {
+		if i.Flags&net.FlagUp == 0 {
+			continue
+		}
+		list, _ := i.Addrs()
+		for _, a := range list {
+			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Unmap() == ip {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Prefer the LAN used by the default route, then other private adapters.
 // UDP connect selects a route without sending any packets.
 func addresses(explicit string) []string {
@@ -57,13 +125,18 @@ func addresses(explicit string) []string {
 	}
 	ifs, _ := net.Interfaces()
 	for _, i := range ifs {
-		if i.Flags&net.FlagUp == 0 || strings.HasPrefix(i.Name, "docker") || strings.HasPrefix(i.Name, "veth") || strings.HasPrefix(i.Name, "br-") {
+		if i.Flags&net.FlagUp == 0 {
 			continue
 		}
+		virtual := isVirtualInterface(i.Name)
 		list, _ := i.Addrs()
 		for _, a := range list {
 			if p, err := netip.ParsePrefix(a.String()); err == nil {
-				add(p.Addr())
+				ip := p.Addr().Unmap()
+				if virtual && !tailnet.Contains(ip) {
+					continue
+				}
+				add(ip)
 			}
 		}
 	}
@@ -73,9 +146,15 @@ func addresses(explicit string) []string {
 func endpoint(ip string, port int) string { return net.JoinHostPort(ip, strconv.Itoa(port)) }
 
 // Never send a probe credential, follow redirects or override an unrelated listener.
-func existing(addr string) bool {
-	c := http.Client{Timeout: 600 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Get("http://" + addr + "/")
+func existing(addr string, useTLS ...bool) bool {
+	scheme := "http"
+	tr := &http.Transport{DisableKeepAlives: true}
+	if len(useTLS) > 0 && useTLS[0] {
+		scheme = "https"
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	c := http.Client{Timeout: 600 * time.Millisecond, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Get(scheme + "://" + addr + "/")
 	if err != nil {
 		return false
 	}
@@ -84,9 +163,10 @@ func existing(addr string) bool {
 	return err == nil && resp.StatusCode == 200 && bytes.Equal(data, web)
 }
 
-func bind(ips []string, port int) (net.Listener, bool, error) {
+func bind(ips []string, port int, useTLS ...bool) (net.Listener, bool, error) {
+	tlsOn := len(useTLS) > 0 && useTLS[0]
 	for _, ip := range ips {
-		if existing(endpoint(ip, port)) {
+		if existing(endpoint(ip, port), tlsOn) {
 			// Keep an existing service in charge of the normal port. The extra
 			// listener hosts the short-lived setup flow and web client.
 			l, err := net.Listen("tcp4", endpoint(ip, 0))
@@ -176,16 +256,24 @@ func (l limited) Accept() (net.Conn, error) {
 type clientKey struct{}
 
 func serve(l net.Listener, h http.Handler) error {
+	return serveWithTLS(l, nil, h)
+}
+
+func serveWithTLS(l net.Listener, tlsCfg *tls.Config, h http.Handler) error {
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}
 	srv.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
 		return context.WithValue(ctx, clientKey{}, c)
 	}
 	cs := &connections{open: make(map[*client]bool)}
 	defer cs.closeAll()
-	return srv.Serve(limited{cs, l, make(chan struct{}, maxClients)})
+	var ln net.Listener = limited{cs, l, make(chan struct{}, maxClients)}
+	if tlsCfg != nil {
+		ln = tls.NewListener(ln, tlsCfg)
+	}
+	return srv.Serve(ln)
 }
 
-const companionVersion = "0.7.0"
+const companionVersion = "0.8.0"
 
 func main() {
 	version := flag.Bool("version", false, "print the iFruit Companion version")
@@ -193,6 +281,7 @@ func main() {
 	socket := flag.String("socket", "", "PengVIn Unix socket")
 	vodka := flag.Int("vodka-port", 8769, "Vodka loopback port")
 	address := flag.String("address", os.Getenv("IFRUIT_ADDRESS"), "private IPv4 address (LAN or Tailscale)")
+	tlsMode := flag.String("tls-mode", os.Getenv("IFRUIT_TLS"), "TLS mode: http, lan_https, or tailscale")
 	port := flag.Int("port", 8768, "phone port")
 	local := flag.Int("desktop-port", 18767, "desktop loopback port")
 	managed := flag.Bool("managed", false, "exit when the game closes stdin")
@@ -204,16 +293,24 @@ func main() {
 	if *managed {
 		go func() { io.Copy(io.Discard, os.Stdin); os.Exit(0) }()
 	}
-	if err := start(*config, *socket, *vodka, *address, *port, *local); err != nil {
+	if err := startWithTLS(*config, *socket, *vodka, *address, *tlsMode, *port, *local); err != nil {
 		log.Fatal(err)
 	}
 }
 
 func start(path, socket string, vodka int, address string, port, local int) error {
-	return runRelay(context.Background(), path, socket, vodka, address, port, local)
+	return runRelayWithTLS(context.Background(), path, socket, vodka, address, os.Getenv("IFRUIT_TLS"), port, local)
+}
+
+func startWithTLS(path, socket string, vodka int, address, tlsFlag string, port, local int) error {
+	return runRelayWithTLS(context.Background(), path, socket, vodka, address, tlsFlag, port, local)
 }
 
 func runRelay(ctx context.Context, path, socket string, vodka int, address string, port, local int) error {
+	return runRelayWithTLS(ctx, path, socket, vodka, address, os.Getenv("IFRUIT_TLS"), port, local)
+}
+
+func runRelayWithTLS(ctx context.Context, path, socket string, vodka int, address, tlsFlag string, port, local int) error {
 	s := new(relay)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -234,11 +331,41 @@ func runRelay(ctx context.Context, path, socket string, vodka int, address strin
 	networkFile := path + ".address"
 	choices := ips
 	if address == "" {
-		if selected, err := os.ReadFile(networkFile); err == nil && slices.Contains(ips, string(selected)) {
-			choices = []string{string(selected)}
+		if selected, err := os.ReadFile(networkFile); err == nil {
+			sel := strings.TrimSpace(string(selected))
+			if slices.Contains(ips, sel) || isLocalPrivateIP(sel) {
+				choices = []string{sel}
+			}
 		}
 	}
-	listener, external, err := bind(choices, port)
+	mode := resolveTLSMode(path, tlsFlag)
+	var tlsCfg *tls.Config
+	var tsDomain string
+	certDir := certDirForConfig(path)
+	switch mode {
+	case tlsModeLAN:
+		certIPs := append(append([]string(nil), ips...), choices...)
+		cfg, terr := ensureSelfSignedTLS(certDir, certIPs)
+		if terr != nil {
+			log.Printf("LAN HTTPS unavailable (%v); falling back to HTTP", terr)
+			mode = tlsModeHTTP
+		} else {
+			tlsCfg = cfg
+		}
+	case tlsModeTailscale:
+		cfg, domain, terr := ensureTailscaleTLS(certDir)
+		if terr != nil {
+			log.Printf("Tailscale HTTPS unavailable (%v); falling back to HTTP", terr)
+			mode = tlsModeHTTP
+		} else {
+			tlsCfg = cfg
+			tsDomain = domain
+		}
+	default:
+		mode = tlsModeHTTP
+	}
+	useTLS := tlsCfg != nil
+	listener, external, err := bind(choices, port, useTLS)
 	if err != nil {
 		return err
 	}
@@ -249,29 +376,87 @@ func runRelay(ctx context.Context, path, socket string, vodka int, address strin
 	if external {
 		s.port = port
 	}
-	if socket != "" {
-		s.connect("unix", socket)
-	} else {
-		s.connect("tcp4", endpoint("127.0.0.1", vodka))
+	s.scheme = "http"
+	if useTLS {
+		s.scheme = "https"
 	}
+	s.tlsMode = mode
+	s.tsDomain = tsDomain
+	if tsDomain != "" {
+		s.publicHost = net.JoinHostPort(tsDomain, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+	}
+	setActiveLocalURL("http://" + s.local + "/")
+	defer setActiveLocalURL("")
+
+	upstreamNet, upstreamAddr := "tcp4", endpoint("127.0.0.1", vodka)
+	if socket != "" {
+		upstreamNet, upstreamAddr = "unix", socket
+	}
+	s.connect(upstreamNet, upstreamAddr)
 	ip := listener.Addr().(*net.TCPAddr).IP.String()
 	s.ips = ips
+	marker := path + ".paired"
 	change := make(chan struct{}, 1)
+	triggerRestart := func() {
+		select {
+		case change <- struct{}{}:
+		default:
+		}
+	}
+	s.onUnpair = func() {
+		_ = os.Remove(marker)
+		triggerRestart()
+	}
+	s.unpair = func() error {
+		dial := net.Dialer{Timeout: 2 * time.Second}
+		tr := &http.Transport{
+			DialContext: func(cctx context.Context, _, _ string) (net.Conn, error) {
+				return dial.DialContext(cctx, upstreamNet, upstreamAddr)
+			},
+			DisableKeepAlives: true,
+		}
+		defer tr.CloseIdleConnections()
+		req, err := http.NewRequest("POST", "http://"+s.public+"/api/unpair", nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+s.creds.Token+":"+s.creds.PIN)
+		resp, err := (&http.Client{Timeout: 3 * time.Second, Transport: tr}).Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("upstream returned %d", resp.StatusCode)
+		}
+		s.qr.invalidate()
+		_ = os.Remove(marker)
+		time.AfterFunc(150*time.Millisecond, triggerRestart)
+		return nil
+	}
 	s.choose = func(selected string) error {
-		if !slices.Contains(ips, selected) {
+		selected = strings.TrimSpace(selected)
+		if !slices.Contains(ips, selected) && !isLocalPrivateIP(selected) {
 			return errors.New("unavailable address")
 		}
 		if err := os.WriteFile(networkFile, []byte(selected), 0600); err != nil {
 			return err
 		}
-		select {
-		case change <- struct{}{}:
-		default:
-		}
+		triggerRestart()
 		return nil
 	}
-	marker := path + ".paired"
-	fingerprint := sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%s/%s", ip, s.port, s.creds.Token, s.creds.PIN)))
+	s.chooseTLS = func(selected string) error {
+		m := normalizeTLSMode(selected)
+		if m == "" {
+			return errors.New("invalid TLS mode")
+		}
+		if err := saveTLSMode(path, m); err != nil {
+			return err
+		}
+		triggerRestart()
+		return nil
+	}
+	fingerprint := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%s", s.origin(), s.creds.Token, s.creds.PIN)))
 	last, _ := os.ReadFile(marker)
 	var once sync.Once
 	s.paired = func() {
@@ -285,8 +470,8 @@ func runRelay(ctx context.Context, path, socket string, vodka int, address strin
 	}
 	done := make(chan error, 2)
 	go func() { done <- serve(admin, http.HandlerFunc(s.admin)) }()
-	go func() { done <- serve(listener, s) }()
-	log.Printf("Desktop setup http://%s • phone %s", s.local, s.public)
+	go func() { done <- serveWithTLS(listener, tlsCfg, s) }()
+	log.Printf("Desktop setup http://%s • phone %s", s.local, s.origin())
 	if !bytes.Equal(last, fingerprint[:]) && os.Getenv("IFRUIT_NO_BROWSER") != "1" {
 		go openBrowser("http://" + s.local + "/")
 	}
@@ -306,9 +491,9 @@ func runRelay(ctx context.Context, path, socket string, vodka int, address strin
 		case err := <-done:
 			return err
 		case <-tick.C:
-			healthy := existing(s.public)
+			healthy := existing(s.public, useTLS)
 			if external {
-				healthy = healthy && existing(endpoint(ip, port))
+				healthy = healthy && existing(endpoint(ip, port), useTLS)
 			}
 			if healthy {
 				failures = 0

@@ -72,7 +72,7 @@ pub fn start_for_verified_title(base: usize) -> Result<Option<Session>, String> 
     if created {
         tracing::info!(path = %config.display(), "iFruit: pairing config created");
     }
-    let bridge = Arc::new(Bridge::new(config_value));
+    let bridge = Arc::new(Bridge::with_config_path(config_value, config.clone()));
     bridge.stream_fps.store(capture::fps_limit(), Relaxed);
     bridge.jpeg_quality.store(capture::jpeg_quality(), Relaxed);
     let server = RunningServer::start(Arc::clone(&bridge), port)?;

@@ -12,26 +12,58 @@ p{color:#b6c4d6}b{color:#74eadc}small{color:#ffac98;font-weight:700;letter-spaci
 <h1>Connect your phone</h1>
 <p>Scan with your camera on the same trusted network. Install the app if needed, then return to that page and tap <b>Open &amp; pair</b>.</p>
 <code>PUBLIC_ADDRESS</code>
-<p><select aria-label="Private network" id="network" hidden style="font:inherit;padding:6px;border-radius:8px"></select></p>
+<p><select aria-label="Private network" id="network" hidden style="font:inherit;padding:6px;border-radius:8px"></select>
+<select aria-label="Connection security" id="tls-mode" style="font:inherit;padding:6px;border-radius:8px">
+<option value="http">HTTP (LAN)</option>
+<option value="lan_https">HTTPS (self-signed LAN)</option>
+<option value="tailscale">HTTPS (Tailscale)</option>
+</select></p>
+<p id="custom-ip-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input id="custom-ip" type="text" placeholder="Custom private IPv4" aria-label="Custom private IPv4" style="font:inherit;padding:6px 10px;border-radius:8px;border:1px solid #2a374b;background:#090d17;color:#f4f7ff;width:190px"><button id="use-ip" type="button" style="background:#1c293d;color:#f4f7ff;padding:6px 14px">Use IP</button></p>
 <p id="status" role="status">Preparing a private code…</p>
-<button id="new">New pairing code</button></section>
+<div style="display:flex;gap:10px;flex-wrap:wrap"><button id="new">New pairing code</button><button id="unpair" type="button" style="background:#3d1d24;color:#ffb4a8">Unpair all devices</button></div></section>
 <img id="qr" alt="Single-use pairing QR" hidden></main>
 <script>
 const qr=document.querySelector('#qr'),info=document.querySelector('#status');
 let active=false;
 const network=document.querySelector('#network');
+const tlsSel=document.querySelector('#tls-mode');
+const customIP=document.querySelector('#custom-ip');
 fetch('/interfaces').then(r=>r.json()).then(ips=>{
  if(!ips||ips.length<2)return;
  for(const ip of ips)network.add(new Option(ip,ip,false,ip==='PUBLIC_ADDRESS'.split(':')[0]));
  network.hidden=false;
 });
-network.onchange=async()=>{
+fetch('/network').then(r=>r.ok?r.json():null).then(n=>{
+ if(!n)return;
+ if(n.tlsMode)tlsSel.value=n.tlsMode;
+}).catch(()=>{});
+async function switchAddr(ip){
+ if(!ip)return;
  active=false;qr.hidden=true;network.disabled=true;
  info.textContent='Switching networks. Use the new setup page to pair.';
  try{
- const r=await fetch('/interface?address='+encodeURIComponent(network.value),{method:'POST',headers:{'X-iFruit-Setup':'1'}});
- if(!r.ok)info.textContent='Could not change networks. Reopen setup.';
+ const r=await fetch('/interface?address='+encodeURIComponent(ip),{method:'POST',headers:{'X-iFruit-Setup':'1'}});
+ if(!r.ok){info.textContent='Could not change networks. Reopen setup.';network.disabled=false;}
  }catch{/* The helper closes all sockets when changing interfaces. */}
+}
+network.onchange=()=>switchAddr(network.value);
+document.querySelector('#use-ip').onclick=()=>switchAddr(customIP.value.trim());
+tlsSel.onchange=async()=>{
+ active=false;qr.hidden=true;tlsSel.disabled=true;
+ info.textContent='Applying transport security… Reopen setup if needed.';
+ try{
+ const r=await fetch('/tls?mode='+encodeURIComponent(tlsSel.value),{method:'POST',headers:{'X-iFruit-Setup':'1'}});
+ if(!r.ok){info.textContent='Could not change security mode.';tlsSel.disabled=false;}
+ }catch{/* Helper restarts on TLS change. */}
+};
+document.querySelector('#unpair').onclick=async()=>{
+ active=false;qr.hidden=true;
+ info.textContent='Rotating pairing credentials and disconnecting devices…';
+ try{
+ const r=await fetch('/unpair',{method:'POST',headers:{'X-iFruit-Setup':'1'}});
+ if(!r.ok){info.textContent='Could not unpair right now. Ensure the game is running.';return;}
+ info.textContent='All devices unpaired. Refresh setup after restart for a new code.';
+ }catch{info.textContent='Relay restarting with new credentials…';}
 };
 async function issue(){
  active=false;qr.hidden=true;

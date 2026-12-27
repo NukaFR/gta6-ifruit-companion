@@ -11,6 +11,7 @@ mod phone_display;
 mod phone_state;
 mod phone_touch;
 mod phone_view;
+mod phone_weapon;
 mod preview;
 mod provider;
 mod server;
@@ -478,6 +479,7 @@ struct Companion {
     local_input: AtomicBool,
     direction: navigation::Direction,
     phone_display: Option<PhoneDisplay>,
+    phone_weapon: phone_weapon::PhoneWeapon,
     phone_active: u64,
     phone_state: u64,
     phone_mode: u64,
@@ -681,6 +683,22 @@ unsafe extern "C" fn on_stay_third_person(user: usize, _: ConfigId, value: bool)
     }));
 }
 
+unsafe extern "C" fn on_phone_weapon(user: usize, _: ConfigId, value: bool) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if user == 0 {
+            return;
+        }
+        let this = unsafe { &*(user as *const Companion) };
+        this.bridge
+            .phone_weapon_enabled
+            .store(value, Ordering::Relaxed);
+        if !value {
+            this.bridge.weapon.reset();
+        }
+        this.bridge.notify_status();
+    }));
+}
+
 unsafe extern "C" fn on_stream_fps(user: usize, _: ConfigId, value: i64) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if user == 0 {
@@ -859,7 +877,7 @@ impl NativeMod for Companion {
         let get_timecycle_index = natives.resolve("GRAPHICS::GET_TIMECYCLE_MODIFIER_INDEX");
         let clear_timecycle_modifier = natives.resolve("GRAPHICS::CLEAR_TIMECYCLE_MODIFIER");
 
-        let bridge = Arc::new(Bridge::new(config));
+        let bridge = Arc::new(Bridge::with_config_path(config, config_path.clone()));
         let server = RunningServer::start(Arc::clone(&bridge))?;
         let latest = Arc::new(LatestRgba::with_route(bridge.capture_route()));
         let encoder = thread::Builder::new()
@@ -893,6 +911,7 @@ impl NativeMod for Companion {
             local_input: AtomicBool::new(false),
             direction: navigation::Direction::default(),
             phone_display: PhoneDisplay::resolve(&natives),
+            phone_weapon: phone_weapon::PhoneWeapon::resolve(&natives),
             phone_active,
             phone_state,
             phone_mode,
@@ -946,6 +965,18 @@ impl NativeMod for Companion {
         ) {
             self.bridge
                 .stay_third_person
+                .store(cfg.get_bool(id), Ordering::Relaxed);
+        }
+        if let Some(id) = cfg.register_bool(
+            "phone_weapon",
+            "Gyro phone weapon mode",
+            "Lets you tilt the held in-game phone with your real phone's gyro and automatically swing it as a melee weapon when swung fast.",
+            false,
+            Some(on_phone_weapon),
+            user,
+        ) {
+            self.bridge
+                .phone_weapon_enabled
                 .store(cfg.get_bool(id), Ordering::Relaxed);
         }
         if let Some(id) = cfg.register_int(
@@ -1085,6 +1116,12 @@ impl NativeMod for Companion {
         // jf-pc-native-controls. Optional: everything else works without it.
         let _ = HOST_HANDLE.set(self.host);
         vise::register(host, &self.bridge);
+        let weapon_hooked = self
+            .phone_weapon
+            .install(self.host, Arc::clone(&self.bridge.weapon));
+        self.bridge
+            .phone_weapon_hooked
+            .store(weapon_hooked, Ordering::Relaxed);
         let touch_hooked =
             unsafe { phone_touch::install_phone(self.host, Arc::clone(&self.bridge)) };
         if !touch_hooked {
@@ -1124,6 +1161,10 @@ impl NativeMod for Companion {
         } else {
             None
         };
+        phone_touch::observer::sample(&self.bridge, sample.is_some(), &|hash, args| {
+            // SAFETY: script tick, read-only native calls with at most two result cells.
+            unsafe { self.host.natives().call::<2>(hash, args) }
+        });
         let state_sample = sample.map(|(_, a, s, m, c, f)| (a, s, m, c, f));
         let mut history = self.phone_history.lock().unwrap();
         let (last, opening) = &mut *history;
@@ -1700,6 +1741,15 @@ impl NativeMod for Companion {
                     .filter(|d| d.readable && can_control && route == mirror::Route::Attached(*d)),
             );
         }
+        let ped_for_weapon = sample.map(|(ped, ..)| ped);
+        self.phone_weapon.tick(
+            self.host,
+            &self.bridge,
+            ped_for_weapon,
+            visible,
+            camera_mode,
+            cell_cam,
+        );
         self.bridge.notify_status();
     }
 
@@ -1707,6 +1757,7 @@ impl NativeMod for Companion {
         self.audio.shutdown();
         provider::disconnect(&self.bridge);
         vise::shutdown(self.host);
+        self.phone_weapon.remove(self.host);
         if let Some(display) = &self.phone_display {
             display.remove(self.host);
         }

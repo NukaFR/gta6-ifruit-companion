@@ -81,22 +81,26 @@ final class HttpWire {
         }
 
         String readBody(InputStream in) throws IOException {
-            if (code == 204) return "";
-            if (length > MAX_BODY) throw new IOException("API response too large");
+            return new String(readBytes(in, MAX_BODY), StandardCharsets.UTF_8);
+        }
+
+        byte[] readBytes(InputStream in, int maxBytes) throws IOException {
+            if (code == 204) return new byte[0];
+            if (length > maxBytes) throw new IOException("API response too large");
             if (length >= 0) {
                 byte[] body = new byte[length];
                 readFully(in, body, length);
-                return new String(body, StandardCharsets.UTF_8);
+                return body;
             }
             InputStream body = content(in);
             ByteArrayOutputStream result = new ByteArrayOutputStream(256);
             byte[] buffer = new byte[4096];
             int count;
             while ((count = body.read(buffer)) != -1) {
-                if (count > MAX_BODY - result.size()) throw new IOException("API response too large");
+                if (count > maxBytes - result.size()) throw new IOException("API response too large");
                 result.write(buffer, 0, count);
             }
-            return new String(result.toByteArray(), StandardCharsets.UTF_8);
+            return result.toByteArray();
         }
     }
 

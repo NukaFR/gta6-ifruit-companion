@@ -8,7 +8,7 @@
 
     <!-- Waiting for the game or intentionally asleep. No game inputs pass through. -->
     <FrameLayout android:id="@+id/standby" style="@style/Full" android:clickable="true">
-        <com.gta6.ifruit.Wallpaper style="@style/Full"/>
+        <com.gta6.ifruit.Wallpaper android:id="@+id/standbyWallpaper" style="@style/Full"/>
         <LinearLayout android:id="@+id/standbyColumn" style="@style/Full" android:orientation="vertical" android:gravity="center_horizontal"
             android:paddingHorizontal="26dp" android:paddingVertical="24dp">
             <Space android:id="@+id/standbySpacer" android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1"/>
@@ -17,6 +17,9 @@
             <TextClock android:id="@+id/standbyClock" style="@style/Label" android:format12Hour="h:mm" android:format24Hour="HH:mm"
                 android:textSize="82sp" android:includeFontPadding="false" android:letterSpacing="-0.055"
                 android:fontFamily="sans-serif-medium"/>
+            <TextView android:id="@+id/driveInfo" style="@style/Label" android:visibility="gone"
+                android:gravity="center" android:background="@drawable/notice" android:padding="12dp"
+                android:textSize="17sp" android:maxLines="2" android:saveEnabled="false"/>
             <com.gta6.ifruit.StandbyCards android:layout_width="match_parent"
                 android:layout_height="0dp" android:layout_weight="3">
                 <LinearLayout android:id="@+id/noticeCard" android:layout_width="match_parent"
@@ -109,9 +112,17 @@
             <TextView android:id="@+id/standbyBrand" style="@style/Label" android:text="iFruit" android:textSize="24sp" android:textStyle="bold"/>
             <TextView android:id="@+id/status" style="@style/Label" android:gravity="center"
                 android:layout_marginTop="6dp" android:text="Connecting…" android:accessibilityLiveRegion="polite"/>
-            <Button android:id="@+id/standbySetup" style="@android:style/Widget.Material.Button.Borderless"
-                android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:textAllCaps="false" android:text="Setup" android:textColor="#E2E0FF"/>
+            <LinearLayout style="@style/Row" android:layout_width="wrap_content" android:gravity="center">
+                <Button android:id="@+id/standbyMessages" style="@android:style/Widget.Material.Button.Borderless"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:textAllCaps="false" android:text="Messages" android:textColor="#E2E0FF"/>
+                <Button android:id="@+id/standbyGallery" style="@android:style/Widget.Material.Button.Borderless"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:textAllCaps="false" android:text="Gallery" android:textColor="#E2E0FF"/>
+                <Button android:id="@+id/standbySetup" style="@android:style/Widget.Material.Button.Borderless"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:textAllCaps="false" android:text="Setup" android:textColor="#E2E0FF"/>
+            </LinearLayout>
         </LinearLayout>
     </FrameLayout>
 
@@ -221,6 +232,7 @@
                     <LinearLayout style="@style/Row">
                         <Button android:id="@+id/btnFps" style="@style/Action" android:text="60 FPS"/>
                         <Button android:id="@+id/btnQuality" style="@style/Action" android:text="Bal 62"/>
+                        <Button android:id="@+id/btnGallery" style="@style/Action" android:text="Gallery"/>
                     </LinearLayout>
                     <TextView style="@style/Hint" android:textSize="13sp" android:layout_margin="8dp"
                         android:id="@+id/gestureHint" android:text="Drag to move. Hold for X. Tap with two fingers to go back."/>
@@ -252,6 +264,23 @@
         </LinearLayout>
     </LinearLayout>
 
+    <!-- Post-shutter Save / Retake prompt above the camera bar. -->
+    <LinearLayout android:id="@+id/captureToast" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="132dp" android:orientation="horizontal"
+        android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="8dp"
+        android:background="@drawable/notice" android:visibility="gone" android:clickable="true">
+        <TextView style="@style/Label" android:text="Photo taken" android:textSize="14sp"
+            android:layout_marginEnd="10dp"/>
+        <Button android:id="@+id/toastSave" style="@style/Primary" android:layout_width="wrap_content"
+            android:layout_height="38dp" android:layout_weight="0" android:minHeight="38dp"
+            android:paddingHorizontal="14dp" android:text="Save" android:textSize="13sp"/>
+        <Button android:id="@+id/toastRetake" style="@style/Action" android:layout_width="wrap_content"
+            android:layout_height="38dp" android:layout_weight="0" android:minHeight="38dp"
+            android:layout_marginStart="6dp" android:paddingHorizontal="14dp"
+            android:text="Retake" android:textSize="13sp"/>
+    </LinearLayout>
+
     <!-- Shown while the phone camera viewfinder is streamed: the app's own camera buttons. -->
     <LinearLayout android:id="@+id/cameraBar" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal"
@@ -271,6 +300,7 @@
             <Button android:id="@+id/camGyro" style="@style/Action" android:text="Gyro on"/>
             <Button android:id="@+id/camGyroGear" style="@style/Action" android:text="\u2699 2.0\u00d7"
                 android:contentDescription="Gyro sensitivity" android:tooltipText="Gyro sensitivity"/>
+            <Button android:id="@+id/camGallery" style="@style/Action" android:text="Gallery"/>
             <Button android:id="@+id/camExit" style="@style/Action" android:text="Exit"/>
         </LinearLayout>
     </LinearLayout>
@@ -314,8 +344,17 @@
                 <CheckBox android:id="@+id/chkNaturalScroll" style="@style/Preference" android:text="Invert vertical swipes (controller mode)"/>
                 <CheckBox android:id="@+id/chkHaptics" style="@style/Preference" android:text="Haptic feedback"/>
                 <CheckBox android:id="@+id/chkSounds" style="@style/Preference" android:text="Phone sounds"/>
+                <CheckBox android:id="@+id/chkHandset" style="@style/Preference" android:text="Lock screen calls, texts and driving directions"/>
+                <TextView style="@style/Hint" android:text="Keep a connection to the game in the background. Android controls what shows while locked. Stop from the notification."/>
+                <CheckBox android:id="@+id/chkSmooth" style="@style/Preference" android:text="Stabilize gyro camera"/>
                 <CheckBox android:id="@+id/chkOverlay" style="@style/Preference" android:text="Show touch hints"/>
                 <CheckBox android:id="@+id/chkLockPortrait" style="@style/Preference" android:text="Lock portrait orientation"/>
+                <CheckBox android:id="@+id/chkPhoneWeapon" style="@style/Preference" android:text="Phone weapon gyro/swing"/>
+                <Button android:id="@+id/btnResetWallpaper" style="@style/Action" android:layout_width="match_parent"
+                    android:layout_weight="0" android:layout_marginTop="10dp" android:text="Reset standby wallpaper"/>
+                <Button android:id="@+id/btnUnpair" style="@style/Action" android:layout_width="match_parent"
+                    android:layout_weight="0" android:layout_marginTop="8dp" android:textColor="#FFFFB8AC"
+                    android:backgroundTint="#FF4D2028" android:text="Unpair all devices"/>
                 <TextView style="@style/Hint" android:layout_marginTop="14dp"
                     android:text="Tap or swipe up on the bottom handle for controls, setup and stow. Leaving the app puts the phone away."/>
             </LinearLayout>

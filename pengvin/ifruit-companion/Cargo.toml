@@ -2,7 +2,7 @@
 
 [package]
 name = "pengvin-ifruit-companion"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 publish = false
 license = "GPL-3.0-or-later"
@@ -10,7 +10,15 @@ license = "GPL-3.0-or-later"
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+default = []
+gallery = []
+
 [dependencies]
+ogg="0.9"
+bcdec_rs="0.2"
+flate2="1"
+png="0.18"
 pengvin-mod = { path = "third_party/pengvin-mod" }
 axum = "0.7"
 hyper = { version = "1", features = ["http1", "server"] }

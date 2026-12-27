@@ -1,28 +1,52 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <windows.h>
+#include <xinput.h>
 #include <vise.h>
 #include <MinHook.h>
-#include <SDL3/SDL_joystick.h>
+#include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_init.h>
-#include <atomic>
-#include <cstring>
-#include <cmath>
+#include <SDL3/SDL_joystick.h>
 #include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+
 struct State {
     unsigned key;
     float x, y;
 };
+
 extern "C" State companion_tick(bool);
-extern "C" bool companion_start(uintptr_t);
+extern "C" bool companion_start(uintptr_t, size_t);
 extern "C" void companion_stop();
+extern "C" void RelayOpenSetup();
 bool graphics();
 void capture_enabled(bool);
+
 namespace {
+
+enum class PadMode : int { None = 0, SdlVirtual = 1, SdlHook = 2, XInputHook = 3 };
+
 std::atomic<const vise_host_api_v1 *> api{};
 vise_handle_t tickHandle{};
+vise_handle_t pauseHandle{};
+vise_handle_t keyHandle{};
 bool attached = false;
-SDL_JoystickID id = 0;
-SDL_Joystick *pad = nullptr;
+
+std::atomic<PadMode> padMode{PadMode::None};
+std::atomic<unsigned> gKey{0};
+std::atomic<int16_t> gRx{0};
+std::atomic<int16_t> gRy{0};
+std::atomic<uint8_t> gRt{0};
+std::atomic<DWORD> gPacketSeq{1};
+unsigned connectAttempts = 0;
+
+// Tier 1: SDL3 virtual joystick (preferred, zero input hooks).
+SDL_JoystickID virtualId = 0;
+SDL_Joystick *virtualPad = nullptr;
 #define SDL_FN(n) decltype(&SDL_##n) n = nullptr
 SDL_FN(AttachVirtualJoystick);
 SDL_FN(OpenJoystick);
@@ -31,11 +55,408 @@ SDL_FN(DetachVirtualJoystick);
 SDL_FN(SetJoystickVirtualAxis);
 SDL_FN(SetJoystickVirtualButton);
 SDL_FN(WasInit);
-} // namespace
-extern "C" void report(const char *msg) {
-    if (auto h = api.load())
-        h->log(h->ctx, VISE_LOG_INFO, {msg, strlen(msg)});
+
+// Tier 2: SDL3 gamepad dynapi hook fallback.
+constexpr SDL_JoystickID kHookPadId = 0x5F494652u;
+char kHookPadSentinel = 0;
+void *(SDLCALL *sdlMalloc)(size_t) = nullptr;
+void(SDLCALL *sdlFree)(void *) = nullptr;
+SDL_JoystickID *(SDLCALL *origGetGamepads)(int *) = nullptr;
+SDL_Gamepad *(SDLCALL *origOpenGamepad)(SDL_JoystickID) = nullptr;
+void(SDLCALL *origCloseGamepad)(SDL_Gamepad *) = nullptr;
+bool(SDLCALL *origGamepadConnected)(SDL_Gamepad *) = nullptr;
+const char *(SDLCALL *origGetGamepadName)(SDL_Gamepad *) = nullptr;
+bool(SDLCALL *origGetGamepadButton)(SDL_Gamepad *, SDL_GamepadButton) = nullptr;
+Sint16(SDLCALL *origGetGamepadAxis)(SDL_Gamepad *, SDL_GamepadAxis) = nullptr;
+bool(SDLCALL *origRumbleGamepad)(SDL_Gamepad *, Uint16, Uint16, Uint32) = nullptr;
+
+// Tier 3: XInput hook fallback (dynamically resolved, zero static import).
+using XInputGetStateFn = DWORD(WINAPI *)(DWORD, XINPUT_STATE *);
+XInputGetStateFn origXInputGetState = nullptr;
+XInputGetStateFn origXInputGetStateEx = nullptr;
+
+bool isSentinel(SDL_Gamepad *gp) {
+    return gp == reinterpret_cast<SDL_Gamepad *>(&kHookPadSentinel);
 }
+
+bool keyMatchesSdlButton(unsigned key, SDL_GamepadButton btn) {
+    switch (btn) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: return key == 13;
+    case SDL_GAMEPAD_BUTTON_EAST: return key == 27;
+    case SDL_GAMEPAD_BUTTON_WEST: return key == 'F';
+    case SDL_GAMEPAD_BUTTON_NORTH: return key == 32;
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return key == 'C';
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return key == 'Q';
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return key == 'E';
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return key == 38;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return key == 40;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return key == 37;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return key == 39;
+    default: return false;
+    }
+}
+
+WORD keyToXInputMask(unsigned key) {
+    switch (key) {
+    case 13: return XINPUT_GAMEPAD_A;
+    case 27: return XINPUT_GAMEPAD_B;
+    case 'F': return XINPUT_GAMEPAD_X;
+    case 32: return XINPUT_GAMEPAD_Y;
+    case 'C': return XINPUT_GAMEPAD_RIGHT_THUMB;
+    case 'Q': return XINPUT_GAMEPAD_LEFT_SHOULDER;
+    case 'E': return XINPUT_GAMEPAD_RIGHT_SHOULDER;
+    case 38: return XINPUT_GAMEPAD_DPAD_UP;
+    case 40: return XINPUT_GAMEPAD_DPAD_DOWN;
+    case 37: return XINPUT_GAMEPAD_DPAD_LEFT;
+    case 39: return XINPUT_GAMEPAD_DPAD_RIGHT;
+    default: return 0;
+    }
+}
+
+void logInfo(const char *msg) {
+    if (auto h = api.load())
+        h->log(h->ctx, VISE_LOG_INFO, {msg, std::strlen(msg)});
+}
+
+bool hasCapability(const vise_host_api_v1 *h, const char *name) {
+    if (!h->query_capability)
+        return false;
+    int32_t present = 0;
+    return h->query_capability(h->ctx, {name, std::strlen(name)}, &present) == VISE_OK && present != 0;
+}
+
+int32_t VISE_CALL onPauseSelect(void *, vise_handle_t) {
+    logInfo("iFruit Companion: opening pairing setup from Pause Menu");
+    RelayOpenSetup();
+    return 1;
+}
+
+void VISE_CALL onKey(void *, uint32_t vkCode, int32_t down, uint32_t modifiers) {
+    if (down == 1 && vkCode == 'P' && (modifiers & VISE_KEY_MOD_SHIFT) != 0 &&
+        (modifiers & (VISE_KEY_MOD_CTRL | VISE_KEY_MOD_ALT | VISE_KEY_MOD_REPEAT)) == 0) {
+        logInfo("iFruit Companion: opening pairing setup from Shift+P");
+        RelayOpenSetup();
+    }
+}
+
+SDL_JoystickID *SDLCALL hookedGetGamepads(int *count) {
+    SDL_JoystickID *list = origGetGamepads ? origGetGamepads(count) : nullptr;
+    if (padMode.load(std::memory_order_acquire) != PadMode::SdlHook)
+        return list;
+    if (list && count && *count > 0)
+        return list;
+    if (sdlMalloc) {
+        auto *synth = static_cast<SDL_JoystickID *>(sdlMalloc(sizeof(SDL_JoystickID) * 2));
+        if (synth) {
+            if (list && sdlFree)
+                sdlFree(list);
+            synth[0] = kHookPadId;
+            synth[1] = 0;
+            if (count)
+                *count = 1;
+            return synth;
+        }
+    }
+    return list;
+}
+
+SDL_Gamepad *SDLCALL hookedOpenGamepad(SDL_JoystickID id) {
+    if (padMode.load(std::memory_order_acquire) == PadMode::SdlHook && id == kHookPadId)
+        return reinterpret_cast<SDL_Gamepad *>(&kHookPadSentinel);
+    return origOpenGamepad ? origOpenGamepad(id) : nullptr;
+}
+
+void SDLCALL hookedCloseGamepad(SDL_Gamepad *gp) {
+    if (isSentinel(gp))
+        return;
+    if (origCloseGamepad)
+        origCloseGamepad(gp);
+}
+
+bool SDLCALL hookedGamepadConnected(SDL_Gamepad *gp) {
+    if (isSentinel(gp))
+        return padMode.load(std::memory_order_acquire) == PadMode::SdlHook;
+    return origGamepadConnected ? origGamepadConnected(gp) : false;
+}
+
+const char *SDLCALL hookedGetGamepadName(SDL_Gamepad *gp) {
+    if (isSentinel(gp))
+        return "iFruit Companion";
+    return origGetGamepadName ? origGetGamepadName(gp) : nullptr;
+}
+
+bool SDLCALL hookedGetGamepadButton(SDL_Gamepad *gp, SDL_GamepadButton btn) {
+    bool real = (!isSentinel(gp) && origGetGamepadButton) ? origGetGamepadButton(gp, btn) : false;
+    if (padMode.load(std::memory_order_acquire) != PadMode::SdlHook)
+        return real;
+    unsigned key = gKey.load(std::memory_order_relaxed);
+    return real || (key != 0 && keyMatchesSdlButton(key, btn));
+}
+
+Sint16 SDLCALL hookedGetGamepadAxis(SDL_Gamepad *gp, SDL_GamepadAxis axis) {
+    Sint16 real = (!isSentinel(gp) && origGetGamepadAxis) ? origGetGamepadAxis(gp, axis) : 0;
+    if (padMode.load(std::memory_order_acquire) != PadMode::SdlHook)
+        return real;
+    if (axis == SDL_GAMEPAD_AXIS_RIGHTX) {
+        int16_t rx = gRx.load(std::memory_order_relaxed);
+        return rx != 0 ? rx : real;
+    }
+    if (axis == SDL_GAMEPAD_AXIS_RIGHTY) {
+        int16_t ry = gRy.load(std::memory_order_relaxed);
+        // SDL gamepad Y axis points down; companion aim ry points up.
+        return ry != 0 ? static_cast<Sint16>(-static_cast<int>(ry)) : real;
+    }
+    if (axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+        uint8_t rt = gRt.load(std::memory_order_relaxed);
+        return rt != 0 ? Sint16(32767) : real;
+    }
+    return real;
+}
+
+bool SDLCALL hookedRumbleGamepad(SDL_Gamepad *gp, Uint16 low, Uint16 high, Uint32 ms) {
+    if (isSentinel(gp))
+        return true;
+    return origRumbleGamepad ? origRumbleGamepad(gp, low, high, ms) : false;
+}
+
+DWORD applyXInputOverlay(DWORD res, DWORD userIndex, XINPUT_STATE *state, bool hasOriginal) {
+    if (!state || userIndex != 0 || padMode.load(std::memory_order_acquire) != PadMode::XInputHook)
+        return res;
+    unsigned key = gKey.load(std::memory_order_relaxed);
+    int16_t rx = gRx.load(std::memory_order_relaxed);
+    int16_t ry = gRy.load(std::memory_order_relaxed);
+    uint8_t rt = gRt.load(std::memory_order_relaxed);
+    if (key == 0 && rx == 0 && ry == 0 && rt == 0)
+        return res;
+    if (!hasOriginal || res == ERROR_DEVICE_NOT_CONNECTED) {
+        std::memset(state, 0, sizeof(*state));
+        state->dwPacketNumber = gPacketSeq.fetch_add(1, std::memory_order_relaxed);
+        res = ERROR_SUCCESS;
+    } else if (res == ERROR_SUCCESS) {
+        state->dwPacketNumber = gPacketSeq.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        return res;
+    }
+    state->Gamepad.wButtons |= keyToXInputMask(key);
+    if (rt > state->Gamepad.bRightTrigger)
+        state->Gamepad.bRightTrigger = rt;
+    // XInput thumbstick Y axis points up, matching companion aim ry directly.
+    if (rx != 0)
+        state->Gamepad.sThumbRX = rx;
+    if (ry != 0)
+        state->Gamepad.sThumbRY = ry;
+    return ERROR_SUCCESS;
+}
+
+DWORD WINAPI hookedXInputGetState(DWORD userIndex, XINPUT_STATE *state) {
+    DWORD res = origXInputGetState ? origXInputGetState(userIndex, state) : ERROR_DEVICE_NOT_CONNECTED;
+    return applyXInputOverlay(res, userIndex, state, origXInputGetState != nullptr);
+}
+
+DWORD WINAPI hookedXInputGetStateEx(DWORD userIndex, XINPUT_STATE *state) {
+    DWORD res = origXInputGetStateEx ? origXInputGetStateEx(userIndex, state) : ERROR_DEVICE_NOT_CONNECTED;
+    return applyXInputOverlay(res, userIndex, state, origXInputGetStateEx != nullptr);
+}
+
+bool connectSdlVirtual() {
+    HMODULE s = GetModuleHandleW(L"SDL3.dll");
+    if (!s)
+        return false;
+#define LOAD(n)                                                                                         \
+    if (!(n = reinterpret_cast<decltype(n)>(GetProcAddress(s, "SDL_" #n))))                             \
+    return false
+    LOAD(WasInit);
+    if (!WasInit(SDL_INIT_GAMEPAD))
+        return false;
+    LOAD(AttachVirtualJoystick);
+    LOAD(OpenJoystick);
+    LOAD(CloseJoystick);
+    LOAD(DetachVirtualJoystick);
+    LOAD(SetJoystickVirtualAxis);
+    LOAD(SetJoystickVirtualButton);
+#undef LOAD
+    SDL_VirtualJoystickDesc desc{};
+    desc.version = sizeof(desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = 6;
+    desc.nbuttons = 15;
+    desc.button_mask = 32767;
+    desc.axis_mask = 63;
+    desc.name = "iFruit Companion";
+    virtualId = AttachVirtualJoystick(&desc);
+    if (!virtualId)
+        return false;
+    virtualPad = OpenJoystick(virtualId);
+    if (!virtualPad) {
+        DetachVirtualJoystick(virtualId);
+        virtualId = 0;
+        return false;
+    }
+    SetJoystickVirtualAxis(virtualPad, 4, -32768);
+    SetJoystickVirtualAxis(virtualPad, 5, -32768);
+    padMode.store(PadMode::SdlVirtual, std::memory_order_release);
+    logInfo("iFruit virtual gamepad ready (SDL3 virtual)");
+    return true;
+}
+
+bool installHook(void *target, void *detour, void **original) {
+    if (!target)
+        return false;
+    return MH_CreateHook(target, detour, original) == MH_OK && MH_EnableHook(target) == MH_OK;
+}
+
+bool connectSdlHook() {
+    HMODULE s = GetModuleHandleW(L"SDL3.dll");
+    if (!s)
+        return false;
+    sdlMalloc = reinterpret_cast<decltype(sdlMalloc)>(GetProcAddress(s, "SDL_malloc"));
+    sdlFree = reinterpret_cast<decltype(sdlFree)>(GetProcAddress(s, "SDL_free"));
+    auto pGet = reinterpret_cast<void *>(GetProcAddress(s, "SDL_GetGamepads"));
+    auto pOpen = reinterpret_cast<void *>(GetProcAddress(s, "SDL_OpenGamepad"));
+    auto pClose = reinterpret_cast<void *>(GetProcAddress(s, "SDL_CloseGamepad"));
+    auto pConn = reinterpret_cast<void *>(GetProcAddress(s, "SDL_GamepadConnected"));
+    auto pName = reinterpret_cast<void *>(GetProcAddress(s, "SDL_GetGamepadName"));
+    auto pBtn = reinterpret_cast<void *>(GetProcAddress(s, "SDL_GetGamepadButton"));
+    auto pAxis = reinterpret_cast<void *>(GetProcAddress(s, "SDL_GetGamepadAxis"));
+    auto pRumble = reinterpret_cast<void *>(GetProcAddress(s, "SDL_RumbleGamepad"));
+    if (!sdlMalloc || !pGet || !pOpen || !pBtn || !pAxis)
+        return false;
+    struct HookSpec {
+        void *target;
+        void *detour;
+        void **original;
+    };
+    const HookSpec required[] = {
+        {pGet, reinterpret_cast<void *>(hookedGetGamepads), reinterpret_cast<void **>(&origGetGamepads)},
+        {pOpen, reinterpret_cast<void *>(hookedOpenGamepad), reinterpret_cast<void **>(&origOpenGamepad)},
+        {pBtn, reinterpret_cast<void *>(hookedGetGamepadButton), reinterpret_cast<void **>(&origGetGamepadButton)},
+        {pAxis, reinterpret_cast<void *>(hookedGetGamepadAxis), reinterpret_cast<void **>(&origGetGamepadAxis)},
+    };
+    size_t created = 0;
+    for (; created < sizeof(required) / sizeof(required[0]); ++created) {
+        if (MH_CreateHook(required[created].target, required[created].detour, required[created].original) != MH_OK) {
+            for (size_t i = 0; i < created; ++i)
+                MH_RemoveHook(required[i].target);
+            return false;
+        }
+    }
+    for (const auto &spec : required) {
+        if (MH_EnableHook(spec.target) != MH_OK) {
+            for (const auto &done : required)
+                MH_RemoveHook(done.target);
+            return false;
+        }
+    }
+    if (pClose)
+        installHook(pClose, reinterpret_cast<void *>(hookedCloseGamepad),
+                    reinterpret_cast<void **>(&origCloseGamepad));
+    if (pConn)
+        installHook(pConn, reinterpret_cast<void *>(hookedGamepadConnected),
+                    reinterpret_cast<void **>(&origGamepadConnected));
+    if (pName)
+        installHook(pName, reinterpret_cast<void *>(hookedGetGamepadName),
+                    reinterpret_cast<void **>(&origGetGamepadName));
+    if (pRumble)
+        installHook(pRumble, reinterpret_cast<void *>(hookedRumbleGamepad),
+                    reinterpret_cast<void **>(&origRumbleGamepad));
+    padMode.store(PadMode::SdlHook, std::memory_order_release);
+    logInfo("iFruit virtual gamepad ready (SDL3 dynapi hook)");
+    return true;
+}
+
+bool connectXInputHook() {
+    static const wchar_t *const kDlls[] = {L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll"};
+    for (const wchar_t *name : kDlls) {
+        HMODULE mod = GetModuleHandleW(name);
+        if (!mod)
+            continue;
+        auto pGet = reinterpret_cast<void *>(GetProcAddress(mod, "XInputGetState"));
+        if (!pGet)
+            continue;
+        if (installHook(pGet, reinterpret_cast<void *>(hookedXInputGetState),
+                        reinterpret_cast<void **>(&origXInputGetState))) {
+            auto pGetEx =
+                reinterpret_cast<void *>(GetProcAddress(mod, MAKEINTRESOURCEA(100)));
+            if (pGetEx && pGetEx != pGet) {
+                installHook(pGetEx, reinterpret_cast<void *>(hookedXInputGetStateEx),
+                            reinterpret_cast<void **>(&origXInputGetStateEx));
+            }
+            padMode.store(PadMode::XInputHook, std::memory_order_release);
+            logInfo("iFruit virtual gamepad ready (XInput hook)");
+            return true;
+        }
+    }
+    return false;
+}
+
+void tick(void *, double) {
+    auto h = api.load();
+    if (!h)
+        return;
+    PadMode mode = padMode.load(std::memory_order_acquire);
+    if (mode == PadMode::None) {
+        ++connectAttempts;
+        if (connectSdlVirtual()) {
+            mode = PadMode::SdlVirtual;
+        } else if (connectAttempts >= 60) {
+            if (connectSdlHook()) {
+                mode = PadMode::SdlHook;
+            } else if (connectXInputHook()) {
+                mode = PadMode::XInputHook;
+            } else {
+                if (connectAttempts == 180)
+                    logInfo("Gamepad injection unavailable. Enable SDL3 or XInput and restart.");
+                return;
+            }
+        } else {
+            return;
+        }
+    }
+    int menu = 0;
+    h->is_menu_open(h->ctx, &menu);
+    State input = companion_tick(menu != 0);
+    int16_t rx = static_cast<int16_t>(std::clamp(input.x, -1.0f, 1.0f) * 32767.0f);
+    int16_t ry = static_cast<int16_t>(std::clamp(input.y, -1.0f, 1.0f) * 32767.0f);
+    uint8_t rt = input.key == 0xf0 ? 255 : 0;
+    gKey.store(input.key, std::memory_order_relaxed);
+    gRx.store(rx, std::memory_order_relaxed);
+    gRy.store(ry, std::memory_order_relaxed);
+    gRt.store(rt, std::memory_order_relaxed);
+
+    if (mode == PadMode::SdlVirtual && virtualPad) {
+        static constexpr unsigned keys[] = {13, 27, 'F', 32, 0, 0, 0, 0, 'C', 'Q', 'E', 38, 40, 37, 39};
+        for (int i = 0; i < 15; i++) {
+            if (keys[i])
+                SetJoystickVirtualButton(virtualPad, i, input.key == keys[i]);
+        }
+        SetJoystickVirtualAxis(virtualPad, 5, rt ? 32767 : -32768);
+        SetJoystickVirtualAxis(virtualPad, 2, rx);
+        SetJoystickVirtualAxis(virtualPad, 3, static_cast<Sint16>(-static_cast<int>(ry)));
+    }
+}
+
+void logHostName() {
+    wchar_t path[MAX_PATH]{};
+    DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (!n || n >= MAX_PATH)
+        return;
+    const wchar_t *base = std::wcsrchr(path, L'\\');
+    base = base ? base + 1 : path;
+    char utf8[128]{};
+    int len = WideCharToMultiByte(CP_UTF8, 0, base, -1, utf8, static_cast<int>(sizeof(utf8) - 1), nullptr, nullptr);
+    if (len > 0) {
+        char msg[192]{};
+        std::snprintf(msg, sizeof(msg), "iFruit host: %s", utf8);
+        logInfo(msg);
+    }
+}
+
+} // namespace
+
+extern "C" void report(const char *msg) {
+    logInfo(msg);
+}
+
 // Called only on the VISE script tick. The title can publish a phone
 // binding before the load screen has released player input.
 extern "C" bool gameplay_visible() {
@@ -51,6 +472,7 @@ extern "C" bool gameplay_visible() {
     return check(0x6F9A64F38E2B40A7ULL, false) && // GET_IS_LOADING_SCREEN_ACTIVE
            check(0x0430B50DC8065BD9ULL, true);    // IS_SCREEN_FADED_IN
 }
+
 extern "C" bool stage_hook(uintptr_t target, uintptr_t entry, uintptr_t *original) {
     auto t = reinterpret_cast<void *>(target);
     auto result = MH_CreateHook(t, reinterpret_cast<void *>(entry), reinterpret_cast<void **>(original));
@@ -60,67 +482,7 @@ extern "C" bool stage_hook(uintptr_t target, uintptr_t entry, uintptr_t *origina
     }
     return MH_QueueEnableHook(t) == MH_OK;
 }
-namespace {
-bool connect() {
-    auto s = GetModuleHandleW(L"SDL3.dll");
-    if (!s)
-        return false;
-#define LOAD(n)                                                                                         \
-    if (!(n = reinterpret_cast<decltype(n)>(GetProcAddress(s, "SDL_" #n))))                             \
-    return false
-    LOAD(WasInit);
-    if (!WasInit(SDL_INIT_GAMEPAD))
-        return false;
-    LOAD(AttachVirtualJoystick);
-    LOAD(OpenJoystick);
-    LOAD(CloseJoystick);
-    LOAD(DetachVirtualJoystick);
-    LOAD(SetJoystickVirtualAxis);
-    LOAD(SetJoystickVirtualButton);
-    SDL_VirtualJoystickDesc desc{};
-    desc.version = sizeof(desc);
-    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
-    desc.naxes = 6;
-    desc.nbuttons = 15;
-    desc.button_mask = 32767;
-    desc.axis_mask = 63;
-    desc.name = "iFruit Companion";
-    id = AttachVirtualJoystick(&desc);
-    if (!id)
-        return false;
-    pad = OpenJoystick(id);
-    if (!pad) {
-        DetachVirtualJoystick(id);
-        id = 0;
-        return false;
-    }
-    SetJoystickVirtualAxis(pad, 4, -32768);
-    SetJoystickVirtualAxis(pad, 5, -32768);
-    report("iFruit virtual gamepad ready");
-    return true;
-}
-void tick(void *, double) {
-    auto h = api.load();
-    if (!h)
-        return;
-    if (!pad && !connect()) {
-        static unsigned attempts = 0;
-        if (++attempts == 180)
-            report("SDL3 gamepad unavailable. Enable SDL3 in Vodka and restart the game.");
-        return;
-    }
-    int menu = 0;
-    h->is_menu_open(h->ctx, &menu);
-    State input = companion_tick(menu != 0);
-    static constexpr unsigned keys[] = {13, 27, 'F', 32, 0, 0, 0, 0, 'C', 'Q', 'E', 38, 40, 37, 39};
-    for (int i = 0; i < 15; i++)
-        if (keys[i])
-            SetJoystickVirtualButton(pad, i, input.key == keys[i]);
-    SetJoystickVirtualAxis(pad, 5, input.key == 0xf0 ? 32767 : -32768);
-    SetJoystickVirtualAxis(pad, 2, short(input.x * 32767));
-    SetJoystickVirtualAxis(pad, 3, short(-input.y * 32767));
-}
-} // namespace
+
 extern "C" __declspec(dllexport) vise_status_t vise_plugin_init(const vise_host_api_v1 *h,
                                                                 vise_plugin_info_v1 *info) {
     // Go's C archive runtime runs for the process lifetime. Never unmap its code.
@@ -133,25 +495,22 @@ extern "C" __declspec(dllexport) vise_status_t vise_plugin_init(const vise_host_
         return VISE_ERR_ABI_MISMATCH;
     *info = {sizeof(*info), VISE_ABI_MAJOR, VISE_ABI_MINOR, {"iFruit Companion", 16},
              {IFRUIT_VERSION, sizeof(IFRUIT_VERSION) - 1}, {"iggut", 5}};
-    wchar_t path[MAX_PATH]{};
-    auto n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-    if (!n || n >= MAX_PATH || !wcsrchr(path, L'\\') || _wcsicmp(wcsrchr(path, L'\\') + 1, L"vodka.exe"))
-        return VISE_ERR_NOT_SUPPORTED;
     vise_target_image_info_v1 image{};
     image.size = sizeof(image);
     if (h->target_image(h->ctx, &image) != VISE_OK || image.build.len != 7 ||
-        memcmp(image.build.data, "1.0.2.1", 7) || !image.base_address ||
+        std::memcmp(image.build.data, "1.0.2.1", 7) != 0 || !image.base_address ||
         image.coff_timestamp != 0x6af783d4 || image.image_size != 184995840)
         return VISE_ERR_NOT_SUPPORTED;
     const vise_host_api_v1 *empty = nullptr;
     if (!api.compare_exchange_strong(empty, h))
         return VISE_ERR_ALREADY_REGISTERED;
+    logHostName();
     if (MH_Initialize() != MH_OK || !graphics()) {
         report("iFruit D3D12 initialization failed");
         api = nullptr;
         return VISE_ERR_UNAVAILABLE;
     }
-    attached = companion_start(image.base_address);
+    attached = companion_start(image.base_address, static_cast<size_t>(image.image_size));
     if (!attached || MH_ApplyQueued() != MH_OK ||
         h->register_tick(h->ctx, tick, nullptr, &tickHandle) != VISE_OK) {
         report("iFruit startup failed");
@@ -161,21 +520,67 @@ extern "C" __declspec(dllexport) vise_status_t vise_plugin_init(const vise_host_
         api = nullptr;
         return VISE_ERR_UNAVAILABLE;
     }
+    if (hasCapability(h, "pause_menu") && h->register_pause_entry) {
+        vise_pause_entry_desc_v1 desc{};
+        desc.size = VISE_PAUSE_ENTRY_DESC_V15_SIZE;
+        desc.flags = VISE_PAUSE_ENTRY_FLAG_NONE;
+        desc.label = {"iFruit Companion", 16};
+        desc.on_select = onPauseSelect;
+        if (h->register_pause_entry(h->ctx, &desc, &pauseHandle) == VISE_OK)
+            logInfo("iFruit Companion: registered Pause Menu entry");
+        else
+            logInfo("iFruit Companion: Pause Menu entry unavailable");
+    }
+    if (hasCapability(h, "keyboard") && h->register_key) {
+        if (h->register_key(h->ctx, onKey, nullptr, &keyHandle) == VISE_OK)
+            logInfo("iFruit Companion: Shift+P pairing shortcut ready");
+        else
+            logInfo("iFruit Companion: keyboard shortcut unavailable");
+    }
     capture_enabled(true);
     report("iFruit " IFRUIT_VERSION " ready");
     return VISE_OK;
 }
+
 extern "C" __declspec(dllexport) void vise_plugin_shutdown(const vise_host_api_v1 *h) {
     if (!h || !api.compare_exchange_strong(h, nullptr))
         return;
     h->unregister_tick(h->ctx, tickHandle);
+    if (vise_handle_valid(pauseHandle) && h->unregister_pause_entry) {
+        h->unregister_pause_entry(h->ctx, pauseHandle);
+        pauseHandle = {};
+    }
+    if (vise_handle_valid(keyHandle) && h->unregister_key) {
+        h->unregister_key(h->ctx, keyHandle);
+        keyHandle = {};
+    }
     capture_enabled(false);
-    if (pad) {
-        CloseJoystick(pad);
-        DetachVirtualJoystick(id);
-        pad = nullptr;
+    gKey.store(0, std::memory_order_relaxed);
+    gRx.store(0, std::memory_order_relaxed);
+    gRy.store(0, std::memory_order_relaxed);
+    gRt.store(0, std::memory_order_relaxed);
+    padMode.store(PadMode::None, std::memory_order_release);
+    if (virtualPad) {
+        CloseJoystick(virtualPad);
+        DetachVirtualJoystick(virtualId);
+        virtualPad = nullptr;
+        virtualId = 0;
     }
     if (attached)
         companion_stop();
     MH_DisableHook(MH_ALL_HOOKS);
+}
+
+extern "C" bool companion_read_native(uint64_t hash, const uint64_t* args, size_t n, uint64_t* out) {
+    const auto h = api.load();
+    if (!h || n > VISE_NATIVE_MAX_ARGS)
+        return false;
+    vise_native_ctx_v1 ctx{};
+    ctx.size = sizeof(ctx);
+    ctx.arg_count = static_cast<uint32_t>(n);
+    std::copy_n(args, n, ctx.args);
+    if (h->invoke_native(h->ctx, hash, &ctx) != VISE_OK || ctx.return_count == 0)
+        return false;
+    std::copy_n(ctx.returns, 2, out);
+    return true;
 }

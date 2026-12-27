@@ -41,6 +41,22 @@ var setup []byte
 //go:embed assets/desktop.html
 var desktop []byte
 
+//go:embed assets/icon.svg
+var iconSVG []byte
+
+var pwaManifest = []byte(`{"name":"iFruit Companion","short_name":"iFruit","start_url":"/","display":"standalone","orientation":"portrait","background_color":"#090d17","theme_color":"#090d17","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]}`)
+
+var pwaSW = []byte(`'use strict';
+self.addEventListener('install', function(){ self.skipWaiting(); });
+self.addEventListener('activate', function(e){ e.waitUntil(self.clients.claim()); });
+self.addEventListener('fetch', function(e){
+  var u = new URL(e.request.url);
+  if (e.request.method !== 'GET' || u.origin !== self.location.origin) return;
+  if (u.pathname.startsWith('/api/') || u.pathname === '/stream' || u.pathname === '/pair' || u.pathname === '/setup' || u.pathname === '/iFruitCompanion.apk') return;
+  e.respondWith(fetch(e.request).catch(function(){ return new Response('Offline', {status: 503}); }));
+});
+`)
+
 const lifetime = 5 * time.Minute
 
 type credentials struct {
@@ -76,15 +92,58 @@ func (t *ticket) consume(header string, now time.Time) bool {
 	return true
 }
 
+func (t *ticket) invalidate() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.code, t.expires, t.used = "", time.Time{}, false
+}
+
 type relay struct {
 	creds         credentials
 	public, local string
+	publicHost    string
+	scheme        string
+	tlsMode       string
+	tsDomain      string
 	port          int
 	qr            ticket
 	proxy         *httputil.ReverseProxy
 	paired        func()
+	onUnpair      func()
+	unpair        func() error
 	ips           []string
 	choose        func(string) error
+	chooseTLS     func(string) error
+}
+
+func (s *relay) effScheme() string {
+	if s.scheme == "https" {
+		return "https"
+	}
+	return "http"
+}
+
+func (s *relay) effHost() string {
+	if s.publicHost != "" {
+		return s.publicHost
+	}
+	return s.public
+}
+
+func (s *relay) origin() string {
+	return s.effScheme() + "://" + s.effHost()
+}
+
+func (s *relay) allowedHost(host string) bool {
+	return host == s.public || (s.publicHost != "" && host == s.publicHost)
+}
+
+func (s *relay) allowedOrigin(origin string) bool {
+	if origin == "" {
+		return true
+	}
+	sc := s.effScheme()
+	return origin == sc+"://"+s.public || (s.publicHost != "" && origin == sc+"://"+s.publicHost)
 }
 
 func validAPK(data []byte) bool {
@@ -96,7 +155,7 @@ func protect(w http.ResponseWriter) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' ws: wss:; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 }
 
 func page(w http.ResponseWriter, b []byte) {
@@ -123,15 +182,41 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 	case r.Method == "GET" && r.URL.Path == "/interfaces":
 		json.NewEncoder(w).Encode(s.ips)
+	case r.Method == "GET" && r.URL.Path == "/network":
+		mode := s.tlsMode
+		if mode == "" {
+			mode = tlsModeHTTP
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"ips":      s.ips,
+			"address":  s.public,
+			"scheme":   s.effScheme(),
+			"tlsMode":  mode,
+			"tsDomain": s.tsDomain,
+			"origin":   s.origin(),
+		})
+	case r.Method == "POST" && r.URL.Path == "/tls" && s.chooseTLS != nil:
+		if s.chooseTLS(r.URL.Query().Get("mode")) != nil {
+			http.Error(w, "invalid TLS mode", 400)
+			return
+		}
+		w.WriteHeader(204)
+	case r.Method == "POST" && r.URL.Path == "/unpair" && s.unpair != nil:
+		if err := s.unpair(); err != nil {
+			http.Error(w, "unpair failed", 503)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	case r.Method == "GET" && r.URL.Path == "/":
-		page(w, bytes.ReplaceAll(desktop, []byte("PUBLIC_ADDRESS"), []byte(s.public)))
+		page(w, bytes.ReplaceAll(desktop, []byte("PUBLIC_ADDRESS"), []byte(s.effHost())))
 	case r.Method == "POST" && r.URL.Path == "/qr":
 		code, err := s.qr.issue(time.Now())
 		if err != nil {
 			http.Error(w, "randomness unavailable", 500)
 			return
 		}
-		png, err := qrcode.Encode("http://"+s.public+"/setup#"+code, qrcode.Medium, -8)
+		png, err := qrcode.Encode(s.origin()+"/setup#"+code, qrcode.Medium, -8)
 		if err != nil {
 			http.Error(w, "QR unavailable", 500)
 			return
@@ -149,9 +234,9 @@ func (s *relay) admin(w http.ResponseWriter, r *http.Request) {
 
 func companionRoute(method, path string) bool {
 	switch path {
-	case "/api/ws", "/api/status", "/stream":
+	case "/api/ws", "/api/status", "/api/handset", "/stream", "/api/gallery", "/api/gallery/photo":
 		return method == "GET"
-	case "/api/unlock", "/api/lock", "/api/input", "/api/input/seq", "/api/resync", "/api/touch", "/api/look", "/api/camera", "/api/config":
+	case "/api/unlock", "/api/lock", "/api/input", "/api/input/seq", "/api/resync", "/api/touch", "/api/look", "/api/camera", "/api/config", "/api/unpair", "/api/quick/messages":
 		return method == "POST"
 	}
 	return false
@@ -159,7 +244,7 @@ func companionRoute(method, path string) bool {
 
 func (s *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	protect(w)
-	if r.URL.IsAbs() || r.URL.RawPath != "" || r.Host != s.public || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+s.public) {
+	if r.URL.IsAbs() || r.URL.RawPath != "" || !s.allowedHost(r.Host) || !s.allowedOrigin(r.Header.Get("Origin")) {
 		http.Error(w, "invalid origin", 403)
 		return
 	}
@@ -180,6 +265,16 @@ func (s *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		page(w, setup)
 	case r.Method == "GET" && r.URL.Path == "/":
 		page(w, web)
+	case r.Method == "GET" && r.URL.Path == "/manifest.json":
+		w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+		w.Write(pwaManifest)
+	case r.Method == "GET" && r.URL.Path == "/sw.js":
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("Service-Worker-Allowed", "/")
+		w.Write(pwaSW)
+	case r.Method == "GET" && r.URL.Path == "/icon.svg":
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		w.Write(iconSVG)
 	case r.Method == "GET" && r.URL.Path == "/iFruitCompanion.apk":
 		if !validAPK(apk) {
 			http.Error(w, "APK verification failed", 500)
@@ -226,9 +321,13 @@ func (s *relay) connect(network, address string) {
 	s.proxy = &httputil.ReverseProxy{
 		Transport: transport, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
 		Rewrite: func(p *httputil.ProxyRequest) {
+			host := p.In.Host
+			if host == "" {
+				host = s.public
+			}
 			p.Out.URL.Scheme = "http"
-			p.Out.URL.Host = s.public
-			p.Out.Host = s.public
+			p.Out.URL.Host = host
+			p.Out.Host = host
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if resp.StatusCode == http.StatusOK && resp.Request.URL.Path == "/stream" && resp.Header.Get("X-iFruit-Framing") == "jpeg-v1" {
@@ -245,6 +344,13 @@ func (s *relay) connect(network, address string) {
 			}
 			if resp.StatusCode == 200 && resp.Request.URL.Path == "/api/status" && s.paired != nil {
 				s.paired()
+			}
+			if resp.StatusCode == 200 && resp.Request.URL.Path == "/api/unpair" {
+				s.qr.invalidate()
+				if s.onUnpair != nil {
+					fn := s.onUnpair
+					time.AfterFunc(150*time.Millisecond, fn)
+				}
 			}
 			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 				return errors.New("unexpected redirect")

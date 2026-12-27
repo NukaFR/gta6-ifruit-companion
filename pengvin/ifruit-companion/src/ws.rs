@@ -51,6 +51,20 @@ struct WsCommand {
     replace: Option<u8>,
     fps: Option<u32>,
     quality: Option<u8>,
+    #[cfg(unix)]
+    yaw: Option<f32>,
+    #[cfg(unix)]
+    pitch: Option<f32>,
+    #[cfg(unix)]
+    roll: Option<f32>,
+    #[cfg(unix)]
+    swing: Option<u8>,
+    #[cfg(unix)]
+    sx: Option<f32>,
+    #[cfg(unix)]
+    sy: Option<f32>,
+    #[cfg(unix)]
+    strength: Option<f32>,
 }
 
 /// Pure-Rust RFC 3174 SHA-1 digest (used solely for the RFC 6455 handshake accept key).
@@ -363,6 +377,28 @@ fn handle_command(
             }
             return None;
         }
+        #[cfg(unix)]
+        "phone_motion" => {
+            // Continuous gyro pose/swing updates are fire-and-forget.
+            if let (Some(yaw), Some(pitch), Some(roll)) = (cmd.yaw, cmd.pitch, cmd.roll) {
+                let swing = cmd.swing.unwrap_or(0) != 0;
+                let sx = cmd.sx.unwrap_or(0.0);
+                let sy = cmd.sy.unwrap_or(0.0);
+                let strength = cmd.strength.unwrap_or(0.0);
+                let _ = server::apply_phone_motion(
+                    bridge,
+                    yaw,
+                    pitch,
+                    roll,
+                    swing,
+                    sx,
+                    sy,
+                    strength,
+                    cmd.route_id,
+                );
+            }
+            return None;
+        }
         "camera" => server::apply_camera_action(
             bridge,
             cmd.action.as_deref().unwrap_or_default(),
@@ -413,6 +449,11 @@ fn handle_command(
             bridge.latest.send_if_modified(|frame| frame.is_some());
             return None;
         }
+        "quick_messages" => {
+            let result = server::apply_quick_messages(bridge);
+            bridge.notify_status();
+            result
+        }
         _ => return rejection("unknown", "invalid_command"),
     };
     // Only errors need a reply. Successful commands remain fire-and-forget.
@@ -426,6 +467,7 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
 ) {
     let touch = server::TouchSession::new(&bridge);
     let mut status_rx = bridge.status_tx.subscribe();
+    let mut auth_rx = bridge.auth_tx.subscribe();
     let mut sounds = bridge.sounds.subscribe();
     let mut cards = preview.then(|| bridge.preview_tx.subscribe());
     if let Some(rx) = cards.as_mut()
@@ -433,6 +475,8 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
     {
         rx.mark_changed();
     }
+    #[cfg(unix)]
+    let mut weapon_hits = bridge.weapon_hits.subscribe();
     let mut frame_buf = FrameReader::default();
     // Push the current snapshot immediately on connect.
     let initial = status_message(&bridge);
@@ -494,6 +538,31 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
             } => {
                 let Some(image) = image else { break };
                 if send_frame(&mut stream, 0x2, &image).await.is_err() { break; }
+            }
+            #[cfg(unix)]
+            hit = weapon_hits.recv() => {
+                match hit {
+                    Ok(strength) => {
+                        let clamped = if strength.is_finite() {
+                            strength.clamp(0.0, 1.0)
+                        } else {
+                            0.5
+                        };
+                        let msg = json!({"t":"weapon_hit", "strength": clamped}).to_string();
+                        if send_frame(&mut stream, 0x1, msg.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        weapon_hits = weapon_hits.resubscribe();
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            changed = auth_rx.changed() => {
+                let _ = changed;
+                let _ = send_frame(&mut stream, 0x8, &[]).await;
+                break;
             }
             changed = status_rx.changed() => {
                 if changed.is_err() {
@@ -564,7 +633,7 @@ fn valid_upgrade_headers(headers: &HeaderMap) -> Option<String> {
 }
 
 pub async fn upgrade(State(bridge): State<Arc<Bridge>>, req: HttpRequest) -> Response {
-    if !server::raw_request_authorized(req.headers(), req.uri().query(), &bridge.config) {
+    if !bridge.raw_authorized(req.headers(), req.uri().query()) {
         return (
             StatusCode::UNAUTHORIZED,
             axum::Json(json!({"ok": false, "error": "unauthorized"})),
@@ -1665,5 +1734,90 @@ mod tests {
             .await
             .unwrap();
         task.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn phone_motion_gating_and_weapon_hit_push() {
+        let bridge = Arc::new(Bridge::new(
+            server::Config::load_or_create(
+                &std::env::temp_dir().join("ifruit-weapon-ws-test.json"),
+            )
+            .unwrap()
+            .0,
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move {
+                let (server_end, _) = listener.accept().await.unwrap();
+                run_session(server_end, bridge, false).await;
+            }
+        });
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+
+        // Read initial status snapshot: phone_weapon defaults to false.
+        let mut hdr = [0u8; 2];
+        read_exact(&mut client, &mut hdr).await.unwrap();
+        let len = match hdr[1] {
+            126 => {
+                let mut ext = [0u8; 2];
+                read_exact(&mut client, &mut ext).await.unwrap();
+                u16::from_be_bytes(ext) as usize
+            }
+            n => n as usize,
+        };
+        let mut body = vec![0u8; len];
+        read_exact(&mut client, &mut body).await.unwrap();
+        let initial: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(initial["phone_weapon"], false);
+
+        // Motion while disabled/unhooked is ignored silently.
+        let motion = br#"{"t":"phone_motion","yaw":0.5,"pitch":0.2,"roll":-0.3,"swing":1,"sx":1.0,"sy":0.0,"strength":0.9}"#;
+        write_all(&mut client, &encode_masked(0x1, motion, [2, 3, 4, 5]))
+            .await
+            .unwrap();
+        assert!(bridge.weapon.take_pending_hit().is_none());
+
+        // Enable all gates and confirm motion records a swing hit.
+        bridge.ready.store(true, Ordering::Release);
+        bridge.window_focused.store(true, Ordering::Release);
+        bridge.visible.store(true, Ordering::Release);
+        bridge.phone_weapon_enabled.store(true, Ordering::Release);
+        bridge.phone_weapon_hooked.store(true, Ordering::Release);
+        assert!(bridge.status_snapshot().phone_weapon);
+        write_all(&mut client, &encode_masked(0x1, motion, [6, 7, 8, 9]))
+            .await
+            .unwrap();
+        // Ping acts as a barrier so the server has processed the motion frame.
+        write_all(
+            &mut client,
+            &encode_masked(0x1, br#"{"t":"ping"}"#, [1, 1, 1, 1]),
+        )
+        .await
+        .unwrap();
+        read_exact(&mut client, &mut hdr).await.unwrap();
+        let mut pong = vec![0u8; hdr[1] as usize];
+        read_exact(&mut client, &mut pong).await.unwrap();
+        assert_eq!(pong, br#"{"t":"pong"}"#);
+        let hit = bridge.weapon.take_pending_hit().unwrap();
+        assert!((hit.0 - 1.0).abs() < 1e-5);
+        assert!((hit.2 - 0.9).abs() < 1e-5);
+
+        // Server pushes weapon_hit notification on broadcast.
+        let _ = bridge.weapon_hits.send(0.75);
+        read_exact(&mut client, &mut hdr).await.unwrap();
+        let mut msg = vec![0u8; hdr[1] as usize];
+        read_exact(&mut client, &mut msg).await.unwrap();
+        let val: Value = serde_json::from_slice(&msg).unwrap();
+        assert_eq!(val["t"], "weapon_hit");
+        assert!((val["strength"].as_f64().unwrap() - 0.75).abs() < 1e-5);
+
+        write_all(&mut client, &encode_masked(0x8, &[], [1, 2, 3, 4]))
+            .await
+            .unwrap();
+        task.await.unwrap();
+        let _ = std::fs::remove_file(std::env::temp_dir().join("ifruit-weapon-ws-test.json"));
     }
 }

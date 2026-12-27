@@ -111,6 +111,7 @@ final class PhoneAudio {
                     silence();
                     return;
                 }
+                if ("ring".equals(event.cue) && HandsetService.playingGameTone) return;
                 int clip = clips.getOrDefault(event.cue, 0);
                 if (clip == 0) return;
                 int channel = event.channel.ordinal();

@@ -9,6 +9,8 @@ use std::sync::{
 use std::time::Instant;
 #[path = "../../standalone/camera.rs"]
 mod camera;
+#[cfg(feature = "gallery")]
+mod gallery;
 #[path = "../../standalone/host.rs"]
 mod ifruit_host;
 #[path = "../../standalone/view.rs"]
@@ -26,6 +28,127 @@ mod phone_companion;
 mod title;
 const WIDTH: u32 = 512;
 const HEIGHT: u32 = 1024;
+const MAX_SCAN_CHUNK: usize = 1024 * 1024;
+
+static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
+static IMAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
+
+// Retail 1.0.2.1 prologues for bounded unique PE .text fallback matching.
+const KNOWN_SIGNATURES: &[(usize, &[u8])] = &[
+    (
+        0x020b_9640,
+        &[
+            0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0xc6, 0x81, 0xed, 0x00, 0x00, 0x00, 0x00,
+        ],
+    ),
+    (
+        0x043f_71a0,
+        &[
+            0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xd0,
+        ],
+    ),
+];
+
+/// Returns the byte offset of `needle` inside `haystack` iff it appears exactly once.
+fn find_unique_pattern(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    let first = needle[0];
+    let limit = haystack.len() - needle.len() + 1;
+    let mut found = None;
+    let mut i = 0;
+    while i < limit {
+        let Some(rel) = haystack[i..limit].iter().position(|&b| b == first) else {
+            break;
+        };
+        let pos = i + rel;
+        if &haystack[pos..pos + needle.len()] == needle {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(pos);
+        }
+        i = pos + 1;
+    }
+    found
+}
+
+/// Parses the DOS + PE32+ section table in memory to find `.text` strictly inside `image_size`.
+fn pe_text_range(base: usize, image_size: usize) -> Option<(usize, usize)> {
+    if base == 0 || image_size < 0x1000 {
+        return None;
+    }
+    let mut dos = [0u8; 0x40];
+    if !ifruit_host::Memory.read(base, &mut dos) || &dos[0..2] != b"MZ" {
+        return None;
+    }
+    let pe_off = u32::from_le_bytes(dos[0x3c..0x40].try_into().ok()?) as usize;
+    if pe_off.checked_add(0x18)? > image_size {
+        return None;
+    }
+    let mut hdr = [0u8; 0x18];
+    if !ifruit_host::Memory.read(base + pe_off, &mut hdr) || &hdr[0..4] != b"PE\0\0" {
+        return None;
+    }
+    let sections = u16::from_le_bytes(hdr[6..8].try_into().ok()?) as usize;
+    let opt_size = u16::from_le_bytes(hdr[20..22].try_into().ok()?) as usize;
+    let table_off = pe_off.checked_add(0x18)?.checked_add(opt_size)?;
+    let table_bytes = sections.checked_mul(40)?;
+    if sections == 0 || sections > 96 || table_off.checked_add(table_bytes)? > image_size {
+        return None;
+    }
+    let mut table = vec![0u8; table_bytes];
+    if !ifruit_host::Memory.read(base + table_off, &mut table) {
+        return None;
+    }
+    for sec in table.as_chunks::<40>().0 {
+        let name = &sec[0..8];
+        if name == b".text\0\0\0" {
+            let vsize = u32::from_le_bytes(sec[8..12].try_into().ok()?) as usize;
+            let vaddr = u32::from_le_bytes(sec[12..16].try_into().ok()?) as usize;
+            let raw_size = u32::from_le_bytes(sec[16..20].try_into().ok()?) as usize;
+            let size = if vsize == 0 { raw_size } else { vsize };
+            if size == 0 || vaddr.checked_add(size)? > image_size {
+                return None;
+            }
+            return Some((base + vaddr, size));
+        }
+    }
+    None
+}
+
+/// Scans `.text` in bounded overlapping chunks and returns an address iff `sig` matches once.
+fn scan_text_unique(base: usize, image_size: usize, sig: &[u8]) -> Option<usize> {
+    if sig.len() < 12 {
+        return None;
+    }
+    let (start, total_len) = pe_text_range(base, image_size)?;
+    let overlap = sig.len() - 1;
+    let mut buf = vec![0u8; MAX_SCAN_CHUNK];
+    let mut unique_addr = None;
+    let mut offset = 0usize;
+    while offset < total_len {
+        let remaining = total_len - offset;
+        let len = remaining.min(MAX_SCAN_CHUNK);
+        if !ifruit_host::Memory.read(start + offset, &mut buf[..len]) {
+            return None;
+        }
+        if let Some(hit) = find_unique_pattern(&buf[..len], sig) {
+            let addr = start + offset + hit;
+            if unique_addr.is_some_and(|prev| prev != addr) {
+                return None;
+            }
+            unique_addr = Some(addr);
+        }
+        if offset + len >= total_len {
+            break;
+        }
+        offset += len - overlap;
+    }
+    unique_addr
+}
+
 fn mono_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
@@ -44,18 +167,56 @@ fn log(s: &str) {
 unsafe fn detour(
     at: usize,
     expected: &[u8],
-    _: &[u8],
+    sig: &[u8],
     entry: usize,
     original: &AtomicUsize,
 ) -> Result<(), ()> {
     let mut bytes = vec![0; expected.len()];
-    let mut trampoline = 0;
-    if !ifruit_host::Memory.read(at, &mut bytes)
-        || bytes != expected
-        || !unsafe { stage_hook(at, entry, &mut trampoline) }
-    {
+    let mut target = at;
+    let matched = ifruit_host::Memory.read(at, &mut bytes) && bytes == expected;
+    if !matched {
+        let base = IMAGE_BASE.load(Ordering::Acquire);
+        let size = IMAGE_SIZE.load(Ordering::Acquire);
+        let rva = at.wrapping_sub(base);
+        let fallback = if sig.len() >= 12 {
+            Some(sig)
+        } else if expected.len() >= 12 {
+            Some(expected)
+        } else {
+            KNOWN_SIGNATURES
+                .iter()
+                .find(|(known_rva, _)| *known_rva == rva)
+                .map(|(_, pat)| *pat)
+        };
+        let Some(pattern) = fallback else {
+            log(&format!(
+                "Hook unavailable at +0x{rva:x}, expected prefix {expected:02x?}"
+            ));
+            return Err(());
+        };
+        let Some(found) = scan_text_unique(base, size, pattern) else {
+            log(&format!(
+                "Hook unavailable at +0x{rva:x} (unique .text scan failed)"
+            ));
+            return Err(());
+        };
+        if !ifruit_host::Memory.read(found, &mut bytes) || bytes != expected {
+            log(&format!(
+                "Hook signature match failed prefix verification at +0x{:x}",
+                found.wrapping_sub(base)
+            ));
+            return Err(());
+        }
         log(&format!(
-            "Hook unavailable, expected prefix {expected:02x?}"
+            "Hook resolved via unique .text signature at +0x{:x}",
+            found.wrapping_sub(base)
+        ));
+        target = found;
+    }
+    let mut trampoline = 0;
+    if !unsafe { stage_hook(target, entry, &mut trampoline) } {
+        log(&format!(
+            "Hook staging failed, expected prefix {expected:02x?}"
         ));
         return Err(());
     }
@@ -78,7 +239,9 @@ mod mouselook {
     }
 }
 #[unsafe(no_mangle)]
-extern "C" fn companion_start(base: usize) -> bool {
+extern "C" fn companion_start(base: usize, image_size: usize) -> bool {
+    IMAGE_BASE.store(base, Ordering::Release);
+    IMAGE_SIZE.store(image_size, Ordering::Release);
     if !title::init(base) {
         log("Unsupported control layout");
         return false;
@@ -116,6 +279,14 @@ extern "C" fn companion_tick(menu: bool) -> State {
     let (play, bindings) = title::sample(menu || !unsafe { rendering() });
     let play = play && (phone_companion::is_phone_visible() || unsafe { gameplay_visible() });
     PLAY.store(play, Ordering::Relaxed);
+    if let Some(bridge) = ifruit::INSTANCE.get() {
+        phone_touch::observer::sample(bridge, play, &|hash, args| {
+            let mut out = [0; 2];
+            // SAFETY: synchronous VISE tick and a fixed two-cell return buffer.
+            unsafe { companion_read_native(hash, args.as_ptr(), args.len(), out.as_mut_ptr()) }
+                .then_some(out)
+        });
+    }
     ifruit::WAKE.publish(bindings);
     let input = ifruit::poll(!menu && ifruit::focused(), play);
     State {
@@ -123,4 +294,21 @@ extern "C" fn companion_tick(menu: bool) -> State {
         x: input.aim[0],
         y: input.aim[1],
     }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::find_unique_pattern;
+
+    #[test]
+    fn unique_pattern_requires_exactly_one_match() {
+        let hay = [0x90, 0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x90];
+        assert_eq!(find_unique_pattern(&hay, &[0x56, 0x57, 0x48]), Some(1));
+        assert_eq!(find_unique_pattern(&hay, &[0xaa, 0xbb]), None);
+        assert_eq!(find_unique_pattern(&hay, &[0x90]), None);
+    }
+}
+
+unsafe extern "C" {
+    fn companion_read_native(hash: u64, args: *const u64, n: usize, result: *mut u64) -> bool;
 }

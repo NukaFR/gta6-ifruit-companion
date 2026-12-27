@@ -53,7 +53,7 @@ impl Memory {
     }
 }
 
-const HOOK_COUNT: usize = 6;
+const HOOK_COUNT: usize = 9;
 static CALLBACKS: [OnceLock<HookCallback>; HOOK_COUNT] = [const { OnceLock::new() }; HOOK_COUNT];
 static GATE: OnceLock<&'static AtomicU64> = OnceLock::new();
 
@@ -72,12 +72,12 @@ extern "system" fn ifruit_touch_dispatch(index: usize, regs: *mut Regs) {
 
 std::arch::global_asm!(r#"
     .text
-    .macro ifruit_stub number
+    .macro ifruit_stub number, frame=0xa8
     .global ifruit_touch_entry\number
     .seh_proc ifruit_touch_entry\number
 ifruit_touch_entry\number:
-    sub rsp, 0xa8
-    .seh_stackalloc 0xa8
+    sub rsp, \frame
+    .seh_stackalloc \frame
     .seh_endprologue
     mov [rsp + 0x20], rcx
     mov [rsp + 0x28], rdx
@@ -102,7 +102,7 @@ ifruit_touch_entry\number:
     movdqu xmm3, [rsp + 0x70]
     movdqu xmm4, [rsp + 0x80]
     movdqu xmm5, [rsp + 0x90]
-    add rsp, 0xa8
+    add rsp, \frame
     jmp qword ptr [rip + IFRUIT_ORIGINALS + 8 * \number]
     .seh_endproc
     .endm
@@ -112,6 +112,10 @@ ifruit_touch_entry\number:
     ifruit_stub 3
     ifruit_stub 4
     ifruit_stub 5
+    # Observers enter after the function prologue, with rsp already aligned.
+    ifruit_stub 6, 0xa0
+    ifruit_stub 7, 0xa0
+    ifruit_stub 8, 0xa0
 "#);
 
 unsafe extern "system" {
@@ -121,6 +125,9 @@ unsafe extern "system" {
     fn ifruit_touch_entry3();
     fn ifruit_touch_entry4();
     fn ifruit_touch_entry5();
+    fn ifruit_touch_entry6();
+    fn ifruit_touch_entry7();
+    fn ifruit_touch_entry8();
 }
 
 pub struct Hooks;
@@ -132,7 +139,8 @@ impl Hooks {
         };
         let _ = GATE.set(gate);
         let entries = [ifruit_touch_entry0, ifruit_touch_entry1, ifruit_touch_entry2,
-            ifruit_touch_entry3, ifruit_touch_entry4, ifruit_touch_entry5];
+            ifruit_touch_entry3, ifruit_touch_entry4, ifruit_touch_entry5,
+            ifruit_touch_entry6, ifruit_touch_entry7, ifruit_touch_entry8];
         let Some(index) = CALLBACKS.iter().position(|entry| entry.set(callback).is_ok()) else {
             return false;
         };
