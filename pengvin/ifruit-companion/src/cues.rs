@@ -93,6 +93,58 @@ struct Recent {
     hangup: Option<(Cue, Instant)>,
 }
 
+// A tagged repaint can retire the old layout just before its new pixels
+// arrive. Only carry feedback through that gap, never a command or picture.
+#[cfg(unix)]
+pub(crate) struct Repaint {
+    previous: crate::mirror::Route,
+    observed: crate::mirror::Route,
+    deadline: Instant,
+    feedback: (Cue, Option<u64>),
+}
+
+#[cfg(unix)]
+impl Repaint {
+    pub(crate) fn waiting_for_paint(&self, observed: crate::mirror::Route, now: Instant) -> bool {
+        now <= self.deadline && observed == self.observed
+    }
+
+    pub(crate) fn finish(
+        self,
+        next: crate::mirror::Route,
+        predecessor: Option<u64>,
+        now: Instant,
+    ) -> Option<(Cue, Option<u64>)> {
+        use crate::mirror::Route;
+        let advanced = match (self.previous, next) {
+            (Route::Provider(old), Route::Provider(new)) => predecessor == Some(old) && old != new,
+            // Closing, re-registering or rotating advances the serial again
+            // before a fresh tagged paint. Reject skipped serials and wraps.
+            (
+                Route::Direct {
+                    app: a,
+                    screen: x,
+                    stamp: first,
+                    ..
+                },
+                Route::Direct {
+                    app: b,
+                    screen: y,
+                    stamp: second,
+                    ..
+                },
+            ) => {
+                a == b
+                    && x == y
+                    && first + 1 == second
+                    && self.previous.landscape() == next.landscape()
+            }
+            _ => false,
+        };
+        (now <= self.deadline && advanced).then_some(self.feedback)
+    }
+}
+
 pub(crate) struct Sounds {
     events: broadcast::Sender<Sound>,
     recent: Mutex<Recent>,
@@ -263,6 +315,41 @@ impl Bridge {
         {
             self.sounds.emit(cue, Instant::now());
         }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn wait_for_paint(
+        &self,
+        previous: crate::mirror::Route,
+        observed: crate::mirror::Route,
+        now: Instant,
+    ) -> Option<Repaint> {
+        use crate::mirror::{DIRECT, Route};
+        if !self.menu_ready() {
+            return None;
+        }
+        let id = match (previous, observed) {
+            (
+                Route::Direct {
+                    app: a,
+                    screen: x,
+                    stamp,
+                    ..
+                },
+                Route::Managed {
+                    app: b, screen: y, ..
+                },
+            ) if a == b && x == y && observed.landscape() == previous.landscape() => DIRECT | stamp,
+            (Route::Provider(id), Route::Native) => id,
+            _ => return None,
+        };
+        let menu = self.handset.lock().unwrap_or_else(|e| e.into_inner());
+        Some(Repaint {
+            previous,
+            observed,
+            deadline: menu.cue_deadline()?,
+            feedback: (menu.provider_cue(id, now)?, menu.feedback_socket()),
+        })
     }
 
     // The route switch clears the menu. Snapshot the originating socket

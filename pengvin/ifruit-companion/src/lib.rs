@@ -463,7 +463,7 @@ struct Companion {
     bridge: Arc<Bridge>,
     capture: Capture,
     watch: Mutex<Option<Watches>>,
-    route: Mutex<mirror::Route>,
+    route: Mutex<(mirror::Route, Option<cues::Repaint>)>,
     camera_feed: Mutex<CameraFeed>,
     phone_view: phone_view::PhoneView,
     input: Mutex<InputQueue>,
@@ -867,7 +867,7 @@ impl NativeMod for Companion {
             audio: phone_audio::PhoneAudio::install(host),
             bridge,
             watch: Mutex::new(None),
-            route: Mutex::new(mirror::Route::Native),
+            route: Mutex::new((mirror::Route::Native, None)),
             camera_feed: Mutex::new(CameraFeed::new()),
             phone_view: phone_view::PhoneView::default(),
             input: Mutex::new(InputQueue::new(Instant::now())),
@@ -1301,9 +1301,9 @@ impl NativeMod for Companion {
         }
         let painted = self.capture.paint.screen();
         let composed = watch.as_ref().is_some_and(|w| w.composed);
-        let base = mirror::Route::select(display, phone, painted, composed);
-        let base = self.capture.paint.direct(base);
-        let (route, pixels, predecessor) = {
+        let observed = mirror::Route::select(display, phone, painted, composed);
+        let base = self.capture.paint.direct(observed);
+        let (route, pixels, predecessor, repainting, layer) = {
             let mut surface = self
                 .bridge
                 .surface
@@ -1318,22 +1318,64 @@ impl NativeMod for Companion {
                 self.bridge.vise_overlay.load(Ordering::Acquire),
                 Instant::now(),
             );
-            (route, pixels, surface.predecessor())
+            (
+                route,
+                pixels,
+                surface.predecessor(),
+                surface.repainting(),
+                surface.layer_revision(),
+            )
         };
         let app = route != mirror::Route::Native;
-        let mut previous = self.route.lock().unwrap();
+        let mut state = self.route.lock().unwrap();
+        let (previous, pending) = &mut *state;
         let changed = *previous != route;
+        // Keep only the cue while the same owner is repainting. Input and
+        // video still switch to Protected immediately on the first frame.
+        let gap = watching
+            && !disconnect
+            && route == mirror::Route::Protected
+            && (repainting || (base == mirror::Route::Protected && layer == 0));
+        let waiting = !changed
+            && gap
+            && pending
+                .as_ref()
+                .is_some_and(|p| p.waiting_for_paint(observed, Instant::now()));
+        let repaint = if waiting { None } else { pending.take() };
         let mut feedback = None;
         if changed && !disconnect && watching {
             let now = Instant::now();
-            feedback = if matches!(*previous, mirror::Route::Editor { .. }) {
+            feedback = if let Some(receipt) = repaint {
+                // A private provider returning from a gap needs an actual
+                // matching layer. The ordinary layerless path is insufficient.
+                receipt.finish(
+                    route,
+                    predecessor.filter(|_| layer != 0 && layer != u64::MAX),
+                    now,
+                )
+            } else if matches!(*previous, mirror::Route::Editor { .. }) {
                 self.bridge.editor_cue(route, now).map(|cue| (cue, None))
             } else {
                 self.bridge
                     .provider_feedback(*previous, route, predecessor, now)
             };
+            if gap {
+                *pending = self.bridge.wait_for_paint(*previous, observed, now);
+            }
         }
 
+        if (changed || waiting)
+            && std::env::var_os("IFRUIT_TRACE_PHONE_CUES").is_some_and(|v| v == "1")
+        {
+            let pending = pending.is_some();
+            let cue = feedback.map(|f| f.0);
+            self.host.log(
+                LogLevel::Info,
+                &format!(
+                    "iFruit feedback layer={layer} waiting={waiting} pending={pending} cue={cue:?}"
+                ),
+            );
+        }
         let mut left_list = false;
         if changed || disconnect {
             self.host
@@ -1419,6 +1461,9 @@ impl NativeMod for Companion {
             .interactive
             .store(touch_active, Ordering::Relaxed);
         phone_touch::set_active(touch_active && !app && watching && focused);
+        if !focused {
+            *pending = None;
+        }
         if let Some((cue, socket)) = feedback {
             self.bridge.phone_sound_to(cue, socket);
         }
@@ -1520,7 +1565,7 @@ impl NativeMod for Companion {
             focused && (!visible || viewer) && (!app || (watching && managed != 0)),
         );
         drop(input);
-        drop(previous);
+        drop(state);
         if !app
             && !camera_mode
             && visible

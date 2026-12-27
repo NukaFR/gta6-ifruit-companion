@@ -28,6 +28,7 @@ struct Owner {
     picture: Option<Arc<Vec<u8>>>,
     verified: u64,
     submitted: bool,
+    repainting: bool,
 }
 
 #[derive(Default)]
@@ -66,6 +67,7 @@ impl Surface {
                 // No last-writer-wins. Require a full lease without a competitor.
                 owner.picture = None;
                 owner.submitted = false;
+                owner.repainting = false;
                 owner.predecessor = None;
                 self.conflict_until = Some(until);
                 return;
@@ -74,7 +76,7 @@ impl Surface {
                 return;
             }
             if owner.revision != revision {
-                predecessor = owner.submitted.then_some(self.generation);
+                predecessor = (owner.submitted || owner.repainting).then_some(self.generation);
                 self.owner = None;
             }
         }
@@ -88,6 +90,7 @@ impl Surface {
                 picture: None,
                 verified: 0,
                 submitted: false,
+                repainting: false,
             });
         }
         let o = self.owner.as_mut().unwrap();
@@ -102,8 +105,17 @@ impl Surface {
     pub(super) fn predecessor(&self) -> Option<u64> {
         self.owner
             .as_ref()
+            .filter(|o| o.submitted)
             .and_then(|o| o.predecessor)
             .or(self.closed)
+    }
+
+    pub(super) fn repainting(&self) -> bool {
+        self.owner.as_ref().is_some_and(|o| o.repainting)
+    }
+
+    pub(super) fn layer_revision(&self) -> u64 {
+        self.layer.revision
     }
 
     fn close(&mut self, id: usize, now: Instant) {
@@ -143,6 +155,7 @@ impl Surface {
         if !watching {
             if let Some(o) = &mut self.owner {
                 o.submitted = false;
+                o.repainting = false;
                 o.picture = None;
                 o.verified = 0;
             }
@@ -167,8 +180,9 @@ impl Surface {
         };
         // A private layer can own the native surface (including a VISE
         // native overlay), never an attached target or a host-managed app.
-        if blocked || base != Route::Native || (o.verified != 0 && layer.revision == 0) {
+        if base != Route::Native || (o.verified != 0 && layer.revision == 0) {
             o.submitted = false;
+            o.repainting = false;
             return (Route::Protected, None);
         }
         let Some(picture) = &o.picture else {
@@ -176,10 +190,18 @@ impl Surface {
         };
         // A provider may also use the host's layer API. Verify the
         // finished picture once per revision before enabling its input.
-        if layer.revision != 0 && o.verified != layer.revision && picture != &layer.pixels {
+        // MAX can mean an unbound upload or an obscured picture. Never
+        // treat it as a match or resume feedback without verifying pixels.
+        if blocked
+            || (layer.revision != 0 && o.verified != layer.revision && picture != &layer.pixels)
+        {
+            // The surface and layer are sampled independently. Keep a
+            // record of the owner while neither picture can take input.
+            o.repainting |= o.submitted || o.predecessor.is_some();
             o.submitted = false;
             return (Route::Protected, None);
         }
+        o.repainting = false;
         o.verified = layer.revision;
         let pixels = (!o.submitted).then(|| picture.clone());
         o.submitted = true;
@@ -298,6 +320,8 @@ mod tests {
         s.show(1, 1, &[1], true, now);
         let first = s.route(Route::Native, true, false, now).0;
         s.show(1, 2, &[2], true, now);
+        assert_eq!(s.predecessor(), None);
+        s.route(Route::Native, true, false, now);
         assert_eq!(Some(first), s.predecessor().map(Route::Provider));
         s.show(2, 1, &[3], true, now);
         assert_eq!(s.predecessor(), None);
@@ -346,6 +370,81 @@ mod tests {
             s.route(Route::Native, true, false, now),
             (Route::Native, None)
         );
+    }
+
+    #[test]
+    fn private_repaint_can_arrive_in_either_order_but_never_switch_owner() {
+        for pixels_first in [false, true] {
+            for conflict in [false, true] {
+                let mut s = Surface::default();
+                let now = Instant::now();
+                let read = |s: &mut Surface| s.route(Route::Native, true, true, now).0;
+                s.layer.revision = 1;
+                s.layer.pixels = Arc::new(vec![1]);
+                s.show(7, 1, &[1], true, now);
+                let Route::Provider(first) = read(&mut s) else {
+                    panic!()
+                };
+                let pixels = |s: &mut Surface| {
+                    s.layer.revision = 2;
+                    s.layer.pixels = Arc::new(vec![2]);
+                };
+                if pixels_first {
+                    pixels(&mut s);
+                } else {
+                    s.show(7, 2, &[2], true, now);
+                }
+                assert_eq!(read(&mut s), Route::Protected);
+                assert!(s.repainting());
+                assert_eq!(s.predecessor(), None);
+                assert!(!s.owner.as_ref().unwrap().submitted);
+                if conflict {
+                    s.show(8, 1, &[3], true, now);
+                }
+                if pixels_first {
+                    s.show(7, 2, &[2], true, now);
+                } else {
+                    pixels(&mut s);
+                }
+                let next = read(&mut s);
+                assert!(!s.repainting());
+                if conflict {
+                    assert_eq!(next, Route::Protected);
+                    assert_eq!(s.predecessor(), None);
+                } else {
+                    assert_eq!(next, Route::Provider(first + 1));
+                    assert_eq!(s.predecessor(), Some(first));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unbound_upload_needs_a_verified_new_page_before_feedback() {
+        let mut s = Surface::default();
+        let now = Instant::now();
+        let read = |s: &mut Surface| s.route(Route::Native, true, true, now).0;
+        s.layer.revision = 1;
+        s.layer.pixels = Arc::new(vec![1]);
+        s.show(7, 1, &[1], true, now);
+        let Route::Provider(first) = read(&mut s) else {
+            panic!()
+        };
+        s.layer.revision = u64::MAX;
+        assert_eq!(read(&mut s), Route::Protected);
+        assert!(s.repainting());
+        assert_eq!(s.predecessor(), None);
+        s.show(7, 2, &[2], true, now);
+        assert_eq!(read(&mut s), Route::Protected);
+        assert_eq!(s.predecessor(), None);
+        s.layer.revision = 2;
+        s.layer.pixels = Arc::new(vec![3]);
+        assert_eq!(read(&mut s), Route::Protected);
+        assert_eq!(s.predecessor(), None);
+        s.layer.revision = 3;
+        s.layer.pixels = Arc::new(vec![2]);
+        assert_eq!(read(&mut s), Route::Provider(first + 1));
+        assert_eq!(s.predecessor(), Some(first));
     }
 
     #[test]

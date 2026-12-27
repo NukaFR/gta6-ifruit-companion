@@ -3039,6 +3039,89 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn direct_back_can_wait_for_multiple_frames_without_retaining_input() {
+        use crate::{cues::Cue, mirror::DIRECT};
+        let bridge = native_phone();
+        let _viewer = bridge.latest.subscribe();
+        let now = Instant::now();
+        let direct = |stamp| Route::Direct {
+            app: 4,
+            screen: 7,
+            stamp,
+            landscape: false,
+            ticket: 0,
+        };
+        let managed = Route::Managed {
+            app: 4,
+            screen: 7,
+            landscape: false,
+            ticket: 0,
+        };
+        let id = DIRECT | 21;
+        bridge.switch_route(direct(21));
+        let lock = || bridge.handset.lock().unwrap();
+        lock().refresh_provider(Some((id, false)), now);
+        assert!(lock().buttons(&[Control::Button(0x1b, Duration::from_millis(42))], false));
+        assert_eq!(lock().poll_provider(id, false, now), 6);
+        let gap = now + Duration::from_millis(35);
+        let pending = || bridge.wait_for_paint(direct(21), managed, gap).unwrap();
+        assert!(
+            bridge
+                .wait_for_paint(direct(21), Route::Overlay, gap)
+                .is_none()
+        );
+        assert!(bridge.wait_for_paint(direct(22), managed, gap).is_none());
+        for other in [
+            direct(21),
+            direct(23),
+            Route::Protected,
+            Route::Native,
+            Route::Direct {
+                app: 5,
+                screen: 7,
+                stamp: 22,
+                landscape: false,
+                ticket: 0,
+            },
+            Route::Direct {
+                app: 4,
+                screen: 8,
+                stamp: 22,
+                landscape: false,
+                ticket: 0,
+            },
+            Route::Direct {
+                app: 4,
+                screen: 7,
+                stamp: 22,
+                landscape: true,
+                ticket: 0,
+            },
+        ] {
+            assert_eq!(pending().finish(other, None, gap), None);
+        }
+        assert_eq!(
+            pending().finish(direct(22), None, now + Duration::from_millis(251)),
+            None
+        );
+        let receipt = pending();
+        bridge.switch_route(Route::Protected);
+        assert_eq!(lock().poll_provider(id, false, gap), 0);
+        assert!(lock().provider_cue(id, gap).is_none());
+        for ms in [50, 100, 200] {
+            assert!(receipt.waiting_for_paint(managed, now + Duration::from_millis(ms)));
+        }
+        assert!(!receipt.waiting_for_paint(Route::Native, gap));
+        assert!(!receipt.waiting_for_paint(Route::Overlay, gap));
+        assert!(!receipt.waiting_for_paint(managed, now + Duration::from_millis(251)));
+        assert_eq!(
+            receipt.finish(direct(22), None, gap),
+            Some((Cue::Back, None))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn provider_touch_waits_for_a_new_layout_from_the_same_owner() {
         use crate::cues::Cue;
         let direct = |app, screen, stamp, landscape| Route::Direct {
@@ -3104,6 +3187,20 @@ mod tests {
             } else {
                 assert!(next(route(22), None).is_none());
                 assert!(next(route(22), Some(id + 1)).is_none());
+            }
+            if !registered {
+                let pending = || {
+                    bridge
+                        .wait_for_paint(route(21), Route::Native, now)
+                        .unwrap()
+                };
+                assert_eq!(pending().finish(route(22), None, now), None);
+                assert_eq!(pending().finish(route(22), Some(id + 1), now), None);
+                assert_eq!(pending().finish(route(21), Some(id), now), None);
+                assert_eq!(
+                    pending().finish(route(22), Some(id), now),
+                    next(route(22), Some(id))
+                );
             }
             let (cue, socket) = next(route(22), Some(id)).unwrap();
             assert_eq!(cue, Cue::Select);

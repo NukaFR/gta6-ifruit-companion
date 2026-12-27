@@ -254,9 +254,13 @@ impl Session {
     }
     // An emitted command alone is not evidence of a hit. Wait for the same
     // app to change its page or close it. Probes and idle redraws are silent.
+    const CUE_WINDOW: Duration = Duration::from_millis(250);
+    pub(crate) fn cue_deadline(&self) -> Option<Instant> {
+        Some(self.sent? + Self::CUE_WINDOW)
+    }
     fn recent_cue(&self, now: Instant) -> Option<Cue> {
         let (cue, age) = self.pending_cue(now)?;
-        (age <= Duration::from_millis(250)).then_some(cue)
+        (age <= Self::CUE_WINDOW).then_some(cue)
     }
     fn pending_cue(&self, now: Instant) -> Option<(Cue, Duration)> {
         if self.conflict || self.expired(now) {
