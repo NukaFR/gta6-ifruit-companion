@@ -106,6 +106,18 @@ public final class PhonePromptTest {
                 "{\"t\":\"phone_call\",\"call_id\":2147483647,\"revision\":4294967295,\"action\":\"hangup\"}"),
                 "hangup payload");
         require(stream.refresh(null, 3400, 0) == null, "withdrawn");
+        PhonePrompt.Stream outgoing = new PhonePrompt.Stream();
+        PhonePrompt firstBeat = outgoing.refresh(PhonePrompt.call(77, 1, "connected", "Marina", 1400, 59), 0, 0);
+        require(firstBeat.phaseLabel().equals("Connected · 00:59"), "call duration");
+        PhonePrompt.Tap end = firstBeat.tap(PhonePrompt.Action.HANGUP);
+        require(outgoing.refresh(PhonePrompt.call(77, 2, "connected", "Marina", 1400, 60), 400, 0)
+                == firstBeat && firstBeat.phaseLabel().equals("Connected · 01:00"), "same hangup target");
+        require(end.json.contains("\"revision\":1"), "timer changed a held action");
+        require(PhonePrompt.call(1, 1, "ringing", "M", 500, 60).phaseLabel().equals("Incoming call"),
+                "no clock while ringing");
+        for (Object invalid : new Object[]{null, "12", -2, 1.0, true, Integer.MAX_VALUE})
+            require(PhonePrompt.call(1, 1, "connected", "M", 500, invalid).phaseLabel().equals("Connected"),
+                    "invalid or missing timer must not disable hangup");
         System.out.println("Call validation, revision at tap, expiry and phase-specific actions passed");
     }
 }

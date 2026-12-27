@@ -37,6 +37,7 @@ struct Report {
     revision: u32,
     name: String,
     phase: Phase,
+    elapsed_s: Option<u32>,
     #[serde(skip)]
     offer: Option<Offer>,
 }
@@ -156,6 +157,7 @@ impl Actions {
                 revision: t.revision,
                 name: t.name,
                 phase: t.phase,
+                elapsed_s: None,
                 offer: Some(offer),
             },
             None,
@@ -296,6 +298,9 @@ impl Actions {
                 value["seconds"] = json!(offer.seconds);
             } else {
                 value["phase"] = json!(c.report.phase);
+                if c.report.phase == Phase::Connected && let Some(seconds) = c.report.elapsed_s {
+                    value["elapsed_s"] = json!(seconds);
+                }
             }
             value
         }).unwrap_or(Value::Null)
@@ -438,6 +443,32 @@ mod tests {
     fn report(calls: &Actions, owner: u32, revision: u32, phase: &str, at: Instant) {
         let body = json!({"name":"Marina","owner":owner,"revision":revision,"phase":phase});
         calls.report(&body.to_string(), &Notices::default(), at);
+    }
+
+    #[test]
+    fn connected_timer_updates_do_not_replace_or_retarget_a_hangup() {
+        let calls = Actions::default();
+        let start = Instant::now();
+        let beat = start + Duration::from_millis(400);
+        let update = |revision, elapsed, at| {
+            let body = json!({"name":"Marina","owner":42,"revision":revision,
+                              "phase":"connected","elapsed_s":elapsed});
+            calls.report(&body.to_string(), &Notices::default(), at);
+        };
+        update(1, 59, start);
+        let (id, _) = calls.version(start).unwrap();
+        assert_eq!(calls.json(start)["elapsed_s"], 59);
+        assert!(!calls.queue(1, id, 1, "answer", start));
+        assert!(calls.queue(1, id, 1, "hangup", start + Duration::from_millis(380)));
+        update(2, 60, beat);
+        assert_eq!(calls.version(beat), Some((id, 2)));
+        assert_eq!(calls.json(beat)["elapsed_s"], 60);
+        let sent: Value = serde_json::from_str(&calls.take(true, beat).unwrap()).unwrap();
+        assert_eq!(sent["payload"]["revision"], 1);
+        assert_eq!(sent["payload"]["action"], "hangup");
+        report(&calls, 42, 3, "closed", beat);
+        report(&calls, 43, 1, "ringing", beat);
+        assert!(calls.json(beat).get("elapsed_s").is_none());
     }
 
     #[test]

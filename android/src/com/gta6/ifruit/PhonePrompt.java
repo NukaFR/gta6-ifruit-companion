@@ -40,11 +40,26 @@ final class PhonePrompt {
     }
 
     static PhonePrompt call(Object id, Object revision, Object phase, Object name, Object remaining) {
+        return call(id, revision, phase, name, remaining, null);
+    }
+
+    static PhonePrompt call(Object id, Object revision, Object phase, Object name, Object remaining,
+                            Object elapsed) {
         if (!valid(id, revision, remaining, 1800)
                 || !("ringing".equals(phase) || "connected".equals(phase))) return null;
+        int duration = elapsed instanceof Integer && (int)elapsed >= 0 && (int)elapsed < 86400
+                ? (int)elapsed : -1;
         String label = CompanionClient.Notice.plain(name, 128);
         return label.isEmpty() ? null : new PhonePrompt((int)id, ((Number)revision).longValue(),
-                label, "connected".equals(phase), (int)remaining, "", "", 0);
+                label, "connected".equals(phase), (int)remaining, "", "", duration);
+    }
+
+    // Match the game's own clock, including pauses and late connections.
+    String phaseLabel() {
+        if (!connected) return "Incoming call";
+        int elapsed = seconds;
+        return elapsed < 0 ? "Connected" : String.format(java.util.Locale.ROOT,
+                "Connected · %02d:%02d", elapsed / 60, elapsed % 60);
     }
 
     static PhonePrompt offer(Object id, Object revision, Object app, Object name, Object body,

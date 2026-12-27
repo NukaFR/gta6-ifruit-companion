@@ -211,6 +211,8 @@ The Contractor’s job texts appear when the game displays them. With **Phone so
 
 Leave the paired Android app open after you put iFruit away. For incoming calls from supported VISE PhoneComms mods, tap **Answer** or **Decline**. Once connected, tap **End call**. Keep the game focused. The buttons work without waking iFruit or starting a video stream. Dialogue still plays in the game.
 
+When a mod places a standard PhoneComms call, use the game to cancel while dialing. Once connected, tap **End call** on Android to hang up. Updated builds show the game’s call timer next to **Connected** for calls in either direction.
+
 If a call interrupts the native iFruit screen on one device, Android pauses the picture and shows the call controls. With both ends updated, the picture returns automatically when the call ends if iFruit is still open in the game. A call taken from standby leaves you on standby. If you see the wallpaper, tap it to open iFruit.
 
 Texts can still chime while the phone rings. When there’s room, you’ll see the message below the call buttons. Tapping it dismisses the preview and leaves the call alone. An undismissed text can stay visible for the rest of its original time when the picture returns.

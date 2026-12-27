@@ -1,4 +1,4 @@
-//! Mirror standard cues and scope incoming call controls to one PhoneComms handle.
+//! Mirror standard cues and scope call controls to one PhoneComms handle.
 use super::edit;
 use sha2::{Digest, Sha256};
 
@@ -94,9 +94,15 @@ local function owns_call(owner, phase)
     return ok and type(state) == "table" and state.active_id == owner and state.state == phase
 end
 
+-- No outgoing slot exists during dialling. Once connected, the same
+-- native handle and ownership checks apply in both directions.
+local function controllable(call)
+    return call.direction == "in" or (call.direction == "out" and call.phase == "connected")
+end
+
 local function report_call(call, phase)
     local owner = call.native_call
-    if not remote.token or call.direction ~= "in" or type(owner) ~= "number"
+    if not remote.token or not controllable(call) or type(owner) ~= "number"
         or owner <= 0 or owner > 4294967295 or owner % 1 ~= 0 or owner == remote.retired then return end
     local t = remote_time()
     if phase ~= "closed" and (live_call ~= call or not t) then return end
@@ -119,13 +125,15 @@ local function report_call(call, phase)
     remote.revision += 1
     remote.owner = if phase == "closed" then nil else owner
     remote.phase, remote.at = phase, t
-    emit("ifruit:call_v1", {owner=owner, phase=phase, name=call.name, revision=remote.revision})
+    local elapsed = if phase == "connected" then math.floor(call.elapsed_ms / 1000) else nil
+    emit("ifruit:call_v1", {owner=owner, phase=phase, name=call.name, revision=remote.revision,
+        elapsed_s=elapsed})
 end
 
 local function same_call(p)
     local call = live_call
     return remote.token and remote.owner and type(p) == "table"
-        and call and call.direction == "in" and call.native_call == remote.owner
+        and call and controllable(call) and call.native_call == remote.owner
         and p.owner == remote.owner and call.phase == remote.phase and p.phase == remote.phase
 end
 
@@ -182,7 +190,7 @@ local function native_call_show(call: CallState, rec: ContactRec?)"#,
         "        pcall(call.on_answer, rec.handle)\n    end",
         r#"        pcall(call.on_answer, rec.handle)
     end
-    if call.direction == "in" then report_call(call, call.phase) end"#,
+    report_call(call, call.phase)"#,
     )?;
     edit(
         &mut s,
@@ -196,7 +204,7 @@ local function native_call_show(call: CallState, rec: ContactRec?)"#,
         r#"            end_call(if incoming then "decline" elseif call.phase == "ringing" then "cancel" else "hangup")
         end"#,
         r#"            end_call(if incoming then "decline" elseif call.phase == "ringing" then "cancel" else "hangup")
-        elseif call.direction == "in" and remote.token then
+        elseif remote.token and controllable(call) then
             local pending = remote.pending
             remote.pending = nil
             if pending then
@@ -351,7 +359,9 @@ local function last(phase)
     local p = reports[#reports]
     assert(p and p.owner == nextID and p.phase == phase and p.name == "Private name")
     assert(p.revision > 0 and p.revision % 1 == 0)
-    for k in p do assert(k == "owner" or k == "phase" or k == "name" or k == "revision") end
+    for k in p do assert(k == "owner" or k == "phase" or k == "name" or k == "revision" or k == "elapsed_s") end
+    if phase == "connected" then assert(type(p.elapsed_s) == "number" and p.elapsed_s >= 0 and p.elapsed_s % 1 == 0)
+    else assert(p.elapsed_s == nil) end
     if #reports > 1 then assert(p.revision > reports[#reports-1].revision) end
     return p
 end
@@ -592,11 +602,54 @@ for _, unavailable in {false, function() error("offline") end, function() return
     assert(#reports == count)
 end
 phone.call_state = query
+-- Outgoing calls own no native slot while dialling. Only a verified
+-- connection can offer End call, even if a previous call still has a tap.
 beforeReads = reads
+local priorRings = #rings
+local reasons = {}
+local out = {connect_ms=800, on_hangup=function(_,reason) table.insert(reasons,reason) end}
+assert(contact:start_call(out))
+tick(0.41)
+assert(#reports == count and reads == beforeReads and #rings == priorRings)
+command(connected, "hangup")
+tick(0.40)
+local dialled = last("connected")
+assert(dialled.elapsed_s == 0 and #rings == priorRings)
+command(dialled, "decline")
+command(dialled, "answer")
+tick(0.02)
+tick(1.2)
+local renewed = last("connected")
+assert(renewed.elapsed_s == 1 and renewed.owner == dialled.owner and #reasons == 0)
+table.clear(cues)
+command(renewed, "hangup")
+tick(0.02)
+last("closed")
+assert(contact:call_info() == nil and #reasons == 1 and reasons[1] == "hangup")
+expect("end")
+-- The old tap cannot end a replacement call, including one owned by another script.
+assert(contact:start_call(out))
+tick(0.81)
+local replacement = last("connected")
+command(renewed, "hangup")
+tick(0.02)
+assert(#reasons == 1 and contact:call_info().phase == "connected")
+command(replacement, "hangup")
+activeID += 1
+tick(0.02)
+last("closed")
+assert(#reasons == 1 and contact:call_info().phase == "connected")
+assert(contact:hangup())
+count, beforeReads = #reports, reads
+assert(contact:start_call(out))
+key = "DOWN"
+tick(0.02)
+assert(contact:call_info() == nil and reasons[#reasons] == "cancel")
+assert(#reports == count and reads == beforeReads)
+refused = true
 assert(contact:start_call({connect_ms=0}))
 tick(0.41)
 assert(contact:call_info().phase == "connected" and contact:hangup())
-refused = true
 assert(contact:call_incoming())
 tick(0.41)
 assert(contact:answer() and contact:hangup())

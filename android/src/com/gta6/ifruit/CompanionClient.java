@@ -306,7 +306,7 @@ public final class CompanionClient {
             if (!o.isNull("phone_call")) {
                 JSONObject call = o.optJSONObject("phone_call");
                 if (call != null) s.phonePrompt = PhonePrompt.call(call.opt("id"), call.opt("revision"),
-                        call.opt("phase"), call.opt("name"), call.opt("remaining_ms"));
+                        call.opt("phase"), call.opt("name"), call.opt("remaining_ms"), call.opt("elapsed_s"));
             } else if (s.notice == null || !s.notice.call) {
                 JSONObject offer = o.optJSONObject("phone_offer");
                 if (offer != null) s.phonePrompt = PhonePrompt.offer(offer.opt("id"), offer.opt("revision"),

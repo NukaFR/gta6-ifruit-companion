@@ -127,7 +127,6 @@ final class PromptControls {
                 offerCard.setVisibility(View.VISIBLE);
             } else {
                 name.setText(prompt.name);
-                phase.setText(prompt.connected ? "Connected" : "Incoming call");
                 answer.setVisibility(prompt.connected ? View.GONE : View.VISIBLE);
                 decline.setVisibility(prompt.connected ? View.GONE : View.VISIBLE);
                 hangup.setVisibility(prompt.connected ? View.VISIBLE : View.GONE);
@@ -139,6 +138,9 @@ final class PromptControls {
         if (prompt.isOffer()) {
             String time = prompt.seconds() + "s left";
             if (!time.contentEquals(offerTime.getText())) offerTime.setText(time);
+        } else {
+            String label = prompt.phaseLabel();
+            if (!label.contentEquals(phase.getText())) phase.setText(label);
         }
         checkExpiry();
     }
