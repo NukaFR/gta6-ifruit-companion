@@ -1,6 +1,6 @@
 # iFruit Companion iOS — guide d'installation et de développement
 
-**Version 0.2.0 expérimentale** · SwiftUI natif · iOS 17+ · GPL-3.0-or-later
+**Version 0.2.1 expérimentale** · SwiftUI natif · iOS 17+ · GPL-3.0-or-later
 
 Ce client fonctionne indépendamment du jeu : il communique avec le serveur iFruit Companion upstream. Aucun WebView ni modification supplémentaire des fichiers du jeu n'est nécessaire côté iOS. Les nouveaux événements d’appel et de son utilisent le protocole 0.8.0 du mod. La compatibilité sur iPhone réel et HTTPS optionnel restent à valider.
 
@@ -9,7 +9,7 @@ Ce client fonctionne indépendamment du jeu : il communique avec le serveur iFru
 Préparer Xcode avec le SDK iOS, XcodeGen et Git. La compilation ARM64 de la version 0.2.0 a réussi avec Xcode 27.3. Depuis un nouveau checkout :
 
 ```bash
-git clone --branch ios-v0.2.0 https://github.com/NukaFR/gta6-ifruit-companion.git
+git clone --branch ios-v0.2.1 https://github.com/NukaFR/gta6-ifruit-companion.git
 cd gta6-ifruit-companion/ios
 brew install xcodegen
 xcodegen generate
@@ -28,8 +28,8 @@ xcodebuild -project iFruitCompanion.xcodeproj \
 
 mkdir -p Payload
 ditto build/Build/Products/Release-iphoneos/iFruitCompanion.app Payload/iFruitCompanion.app
-zip -qry iFruitCompanion-v0.2.0-unsigned.ipa Payload
-unzip -t iFruitCompanion-v0.2.0-unsigned.ipa
+zip -qry iFruitCompanion-v0.2.1-unsigned.ipa Payload
+unzip -t iFruitCompanion-v0.2.1-unsigned.ipa
 ```
 
 Le fichier obtenu est **non signé** : importez-le dans SideStore ou signez-le via votre méthode de sideload habituelle. Il conserve l'identifiant de bundle `fr.nukafr.ifruitcompanion` (avant éventuel ajustement par l'outil de signature). Aucun compte développeur payant n'est nécessaire pour cette compilation non signée. Les restrictions de signature de votre méthode de sideload s'appliquent ensuite.
@@ -54,6 +54,10 @@ Le port **18767** sert à la page de configuration locale du PC ; le relais de l
 
 Un code QR expire en cinq minutes et ne peut servir qu'une fois. Créer un nouveau code après un essai web. Le prototype accepte uniquement les adresses IPv4 privées (dont les adresses IPv4 Tailscale) et refuse les noms d'hôtes, redirections et IP publiques. HTTPS nécessite un certificat accepté par iOS ; ne pas contourner sa vérification.
 
+## Affichage immersif et navigation
+
+La v0.2.1 agrandit le flux en conservant ses proportions : l'en-tête et les commandes fixes disparaissent lorsque le téléphone est ouvert. Le bouton ••• en bas permet de retrouver les commandes, les réglages et Ranger. L'affichage immersif est activé par défaut, désactivable dans Réglages → Téléphone. Un balayage franc vers la droite depuis les 24 premiers points du bord gauche du téléphone déclenche Retour. Un simple appui reste tactile ; un geste vertical ou interrompu ne valide rien. Les gestes sont abandonnés si la page ou le mode caméra change.
+
 ## Fonctions et limitations
 
 Le client implémente le flux JPEG et la navigation tactile protégée par l'identifiant de route, les boutons directionnels, les contrôles photo de base (orientation tactile, zoom, photo, selfie), les alertes en premier plan, des retours haptiques iOS simples et l'appairage sauvegardé dans Keychain. Les écrans sans route fiable sont en lecture seule. Les commandes sont envoyées via WebSocket authentifié.
@@ -73,7 +77,7 @@ Pour lancer les tests, choisir le simulateur iPhone dans Xcode, puis **Product �
 
 ## Confidentialité et dépannage
 
-Si l'iPhone n'arrive pas à se connecter, vérifier le réseau local, l'adresse du relais, le port, l'autorisation iOS et le pare-feu du PC. Tester le client web upstream avec **un QR distinct** pour isoler un éventuel souci côté serveur.
+Si l'iPhone n'arrive pas à se connecter, vérifier le réseau local, l'adresse du relais, le port TCP 8768, l'autorisation iOS et le pare-feu du PC. Sur PengVIn, activer Keyboard & Mouse pour permettre la validation : la v0.1.1 a été testée sur iPhone réel après cette correction et l'ouverture du port local. La v0.2.1 reste à valider sur appareil réel. Tester le client web upstream avec **un QR distinct** pour isoler un éventuel souci côté serveur.
 
 Les identifiants sont conservés dans le trousseau iOS ; le flux HTTP et ses identifiants ne sont pas chiffrés sur le LAN. Utiliser uniquement un réseau de confiance et **ne jamais publier les QR, jetons ou PIN**, ni rediriger le port du relais vers Internet.
 

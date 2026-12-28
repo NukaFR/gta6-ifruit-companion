@@ -13,25 +13,27 @@
   <img src="https://img.shields.io/badge/iOS-17%2B-007AFF?style=flat-square" alt="iOS 17+" />
   <img src="https://img.shields.io/badge/SwiftUI-Native-F05138?style=flat-square" alt="Native SwiftUI" />
   <img src="https://img.shields.io/badge/PengVIn-Linux-2dd4bf?style=flat-square" alt="PengVIn on Linux" />
-  <img src="https://img.shields.io/badge/iOS-v0.2.0-6fe86f?style=flat-square" alt="iOS v0.2.0" />
+  <img src="https://img.shields.io/badge/iOS-v0.2.1-6fe86f?style=flat-square" alt="iOS v0.2.0" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-38bdf8?style=flat-square" alt="GPL-3.0-or-later" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/NukaFR/gta6-ifruit-companion/tree/ios-v0.2.0/ios"><b>Code source iOS</b></a> ·
-  <a href="https://github.com/NukaFR/gta6-ifruit-companion/blob/ios-v0.2.0/ios/README.md">Guide d'installation</a> ·
+  <a href="https://github.com/NukaFR/gta6-ifruit-companion/tree/ios-v0.2.1/ios"><b>Code source iOS</b></a> ·
+  <a href="https://github.com/NukaFR/gta6-ifruit-companion/blob/ios-v0.2.1/ios/README.md">Guide d'installation</a> ·
   <a href="https://github.com/NukaFR/gta6-ifruit-companion/actions/workflows/ios-native.yml">Builds IPA</a> ·
   <a href="https://github.com/iggut/gta6-ifruit-companion">Projet original</a>
 </p>
 
 > [!IMPORTANT]
-> Version expérimentale **0.2.0** (branche séparée) : ajout des appels interactifs, des sons et des vibrations en premier plan, sur la base de la version 0.1.1. Compilation ARM64 réussie avec Xcode 27.3 ; validation du jeu sur iPhone réel encore nécessaire. Les fonctions du client Android original ne sont pas toutes disponibles sur iOS.
+> Version expérimentale **0.2.1** (branche séparée) : affichage immersif, menu escamotable et geste Retour, sur la base de la v0.2.0 (appels, sons et vibrations). La v0.1.1 a été validée sur iPhone réel après configuration du réseau et de Keyboard & Mouse ; la v0.2.1 reste à valider. Les fonctions du client Android original ne sont pas toutes disponibles sur iOS.
 
 ## Fonctionnalités iOS
 
 | Fonction | État du prototype |
 | --- | --- |
 | Écran du téléphone en direct | Interface SwiftUI, flux JPEG natif, sans WebView. |
+| Affichage immersif | Flux maximisé sans recadrage, commandes accessibles via •••. |
+| Geste Retour | Balayage vers la droite depuis le bord gauche du téléphone. |
 | Navigation tactile | Appuis et glissements sur les écrans compatibles, boutons directionnels, validation et retour. |
 | Ouvrir et ranger iFruit | Commandes depuis l'iPhone lorsque le jeu est connecté. |
 | Appareil photo | Viseur en direct, orientation par glissement, zoom, photo et selfie. |
@@ -55,7 +57,7 @@ Les appels interactifs et les sons utilisent le protocole upstream **0.8.0**. Le
 ### 2. Sur l'iPhone
 
 - iPhone ARM64 avec **iOS 17 ou ultérieur**.
-- Compiler ou récupérer un IPA non signé (voir le [guide iOS](https://github.com/NukaFR/gta6-ifruit-companion/blob/ios-v0.2.0/ios/README.md)). Un build réussi sur GitHub Actions permet de récupérer un artefact ; aucune release IPA publique n'est annoncée ici.
+- Compiler ou récupérer un IPA non signé (voir le [guide iOS](https://github.com/NukaFR/gta6-ifruit-companion/blob/ios-v0.2.1/ios/README.md)). Un build réussi sur GitHub Actions permet de récupérer un artefact ; aucune release IPA publique n'est annoncée ici.
 - Signer et installer l'IPA avec SideStore ou une méthode de sideload compatible.
 - Connecter l'iPhone au même réseau privé que le PC et autoriser l'accès au réseau local.
 
@@ -70,17 +72,17 @@ Un QR est utilisable une seule fois et expire au bout de cinq minutes. Le code e
 
 ## Compilation et développement
 
-Le code natif se trouve sur la branche [`ios-native`](https://github.com/NukaFR/gta6-ifruit-companion/tree/ios-native). Xcode et XcodeGen sont nécessaires sur macOS :
+Le code de cette version se trouve sur la branche [`ios-v0.2.1`](https://github.com/NukaFR/gta6-ifruit-companion/tree/ios-v0.2.1). Xcode et XcodeGen sont nécessaires sur macOS :
 
 ```bash
-git clone --branch ios-native https://github.com/NukaFR/gta6-ifruit-companion.git
+git clone --branch ios-v0.2.1 https://github.com/NukaFR/gta6-ifruit-companion.git
 cd gta6-ifruit-companion/ios
 brew install xcodegen
 xcodegen generate
 open iFruitCompanion.xcodeproj
 ```
 
-[Compilation IPA non signée, tests et dépannage](https://github.com/NukaFR/gta6-ifruit-companion/blob/ios-v0.2.0/ios/README.md).
+[Compilation IPA non signée, tests et dépannage](https://github.com/NukaFR/gta6-ifruit-companion/blob/ios-v0.2.1/ios/README.md).
 
 ## À propos du fork
 
@@ -90,4 +92,4 @@ La licence du code original et du client iOS est [GPL-3.0-or-later](LICENSE). Me
 
 ---
 
-**English summary:** Native SwiftUI iPhone companion for the existing PengVIn iFruit Companion mod. Version 0.1.1 adds the app icon; built locally for iOS 17+. Live phone display, scoped touch controls, basic camera controls, foreground alerts and LAN pairing are implemented. The first four unit tests passed on an iOS simulator; real-device integration with the latest relay remains unverified. Source and build instructions: [ios-native](https://github.com/NukaFR/gta6-ifruit-companion/tree/ios-v0.2.0/ios).
+**English summary:** Native SwiftUI iPhone companion for the existing PengVIn iFruit Companion mod. Version 0.1.1 adds the app icon; built locally for iOS 17+. Live phone display, scoped touch controls, basic camera controls, foreground alerts and LAN pairing are implemented. The first four unit tests passed on an iOS simulator; real-device integration with the latest relay remains unverified. Source and build instructions: [ios-native](https://github.com/NukaFR/gta6-ifruit-companion/tree/ios-v0.2.1/ios).
