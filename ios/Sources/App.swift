@@ -22,11 +22,28 @@ struct RootView: View {
                 Spacer();Circle().fill(model.ready ? .green : .orange).frame(width:8,height:8)
                 Button { setup=true } label:{Image(systemName:"gearshape").font(.title2).padding(10)}.accessibilityLabel("Réglages")
             }.padding(.horizontal,18)
-            if let notice=model.notice { HStack{Image(systemName:notice.kind=="call" || notice.kind=="ring" ? "phone.fill":"message.fill");VStack(alignment:.leading){Text(notice.name).font(.headline);Text(notice.body ?? "Appel entrant").font(.caption).lineLimit(2)};Spacer();Button {model.notice=nil} label:{Image(systemName:"xmark.circle.fill")}}.padding(12).background(.thinMaterial,in:RoundedRectangle(cornerRadius:16)).padding(.horizontal) }
+            if let notice=model.notice, model.phoneCall==nil { HStack{Image(systemName:notice.kind=="call" || notice.kind=="ring" ? "phone.fill":"message.fill");VStack(alignment:.leading){Text(notice.name).font(.headline);Text(notice.body ?? "Appel entrant").font(.caption).lineLimit(2)};Spacer();Button {model.notice=nil} label:{Image(systemName:"xmark.circle.fill")}}.padding(12).background(.thinMaterial,in:RoundedRectangle(cornerRadius:16)).padding(.horizontal) }
             GeometryReader { geo in
                 ZStack {
                     RoundedRectangle(cornerRadius:25).fill(Color(white:0.065))
-                    if let frame=model.frame,model.status?.phone_visible==true {
+                    if let call=model.phoneCall {
+                        VStack(spacing:24) {
+                            Image(systemName:call.phase == .ringing ? "phone.waveform.fill" : "phone.fill").font(.system(size:52)).foregroundStyle(.cyan)
+                            Text(call.name).font(.largeTitle.bold()).multilineTextAlignment(.center)
+                            Text(call.label).foregroundStyle(.secondary)
+                            HStack(spacing:24) {
+                                ForEach(call.actions,id:\.self) { action in
+                                    Button { model.callAction(action) } label: {
+                                        VStack(spacing:8) {
+                                            Image(systemName:action == .answer ? "phone.fill" : "phone.down.fill").font(.title2).frame(width:64,height:64).background(action == .answer ? Color.green : Color.red,in:Circle())
+                                            Text(action == .answer ? "Répondre" : action == .decline ? "Refuser" : action == .cancel ? "Annuler" : "Raccrocher").font(.caption)
+                                        }.foregroundStyle(.white)
+                                    }.disabled(model.callPending)
+                                }
+                            }.buttonStyle(.plain)
+                            if model.callPending { ProgressView("Commande envoyée…") }
+                        }.padding(24)
+                    } else if let frame=model.frame,model.status?.phone_visible==true {
                         let ratio=frame.image.size.width/frame.image.size.height
                         let width=min(geo.size.width,geo.size.height*ratio),height=width/ratio
                         Image(uiImage:frame.image).resizable().frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:16))
@@ -38,15 +55,15 @@ struct RootView: View {
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }.padding(.horizontal,12)
-            if model.status?.camera==true {
+            if model.phoneCall==nil && model.status?.camera==true {
                 HStack { control("minus.magnifyingglass","Zoom −"){model.camera("zoom_out")};control("camera.shutter.button","Photo"){model.camera("take")};control("plus.magnifyingglass","Zoom +"){model.camera("zoom_in")};control("arrow.triangle.2.circlepath.camera","Selfie"){model.camera("selfie")} }.disabled(!model.ready)
-            } else if model.status?.phone_visible==true {
+            } else if model.phoneCall==nil && model.status?.phone_visible==true {
                 HStack(spacing:8){control("chevron.left","Gauche"){model.button("LEFT")};control("chevron.up","Haut"){model.button("UP")};control("checkmark.circle","Valider"){model.button("A")};control("chevron.down","Bas"){model.button("DOWN")};control("chevron.right","Droite"){model.button("RIGHT")}}.disabled(!model.ready)
             }
-            if model.connected { HStack{Button {model.button("B")}label:{Label("Retour",systemImage:"arrow.uturn.backward")}.disabled(!model.ready);Spacer();Button {model.stow()}label:{Label("Ranger",systemImage:"lock.fill")}}.buttonStyle(.bordered).padding(.horizontal,18) }
+            if model.connected && model.phoneCall==nil { HStack{Button {model.button("B")}label:{Label("Retour",systemImage:"arrow.uturn.backward")}.disabled(!model.ready);Spacer();Button {model.stow()}label:{Label("Ranger",systemImage:"lock.fill")}}.buttonStyle(.bordered).padding(.horizontal,18) }
         }.padding(.vertical,8).background(Color.black).sheet(isPresented:$setup){setupView}
         .task { if model.pairing != nil && !model.connected {model.connect()} }
-        .onChange(of:phase){_,new in if new == .background {model.disconnect()} else if new == .active && model.pairing != nil && !setup && !model.connected {model.connect()} }
+        .onChange(of:phase){_,new in model.setForeground(new == .active); if new == .background {model.disconnect()} else if new == .active && model.pairing != nil && !setup && !model.connected {model.connect()} }
         .onOpenURL { url in link=url.absoluteString;proposal=try? PairLink.parse(link);setup=true }
     }
     func control(_ icon:String,_ title:String,action:@escaping()->Void)->some View { Button(action:action){Image(systemName:icon).font(.title3).frame(width:43,height:38)}.buttonStyle(.bordered).accessibilityLabel(title) }
@@ -63,6 +80,11 @@ struct RootView: View {
                     Text(model.message).font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Connexion existante") { if let p=model.pairing { Text(p.base.absoluteString);Button("Reconnecter") {model.connect();setup=false};Button("Oublier l’appairage",role:.destructive){model.forget()} } else {Text("Aucun PC enregistré")} }
+                Section("Téléphone") {
+                    Toggle("Sons et sonneries",isOn:$model.soundEnabled)
+                    Toggle("Vibrations",isOn:$model.vibrationEnabled)
+                    Text("Les appels et les alertes sont actifs lorsque iFruit est au premier plan.").font(.caption)
+                }
                 Section("Confidentialité") {Text("Utilisation sur un réseau privé de confiance. La connexion HTTP locale n’est pas chiffrée. Les identifiants sont enregistrés dans le trousseau de l’iPhone. Aucune donnée ne part vers un service externe.").font(.caption) }
             }.navigationTitle("Réglages").toolbar {ToolbarItem(placement:.cancellationAction){Button("Fermer"){setup=false}}}
         }

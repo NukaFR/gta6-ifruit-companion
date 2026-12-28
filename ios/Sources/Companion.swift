@@ -10,6 +10,22 @@ import UIKit
     @Published var busy = false
     @Published var connected = false
     @Published var notice: Status.Notice?
+    @Published private(set) var phoneCall: PhoneCall?
+    @Published private(set) var callPending = false
+    @Published var soundEnabled = UserDefaults.standard.object(forKey:"phoneSounds") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(soundEnabled,forKey:"phoneSounds"); if !soundEnabled { phoneAudio.stop() } }
+    }
+    @Published var vibrationEnabled = UserDefaults.standard.object(forKey:"phoneVibration") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(vibrationEnabled,forKey:"phoneVibration") }
+    }
+    private var foreground = true
+    private var tracker = CallTracker()
+    private var pendingCallID: Int?
+    private var yieldedForCall = false
+    private var returnCallID: Int?
+    private var returnRoute: UInt32?
+    private var videoID = UUID()
+    private let phoneAudio = PhoneAudio()
     private var api: API?
     private var socket: URLSessionWebSocketTask?
     private var socketSession: URLSession?
@@ -44,19 +60,83 @@ import UIKit
             while !Task.isCancelled {
                 do {
                     let s=try await a.status();guard let self,self.connectionID==id else{return}
-                    if let contact=self.contact,contact.route != s.route || !s.ready { self.cancelContact() }
-                    self.status=s;self.lastStatus=ProcessInfo.processInfo.systemUptime;self.message=s.game_hooked==true ? "Connecté" : "En attente du jeu"
-                    if let n=s.notice,n.id>0,n.id != self.lastNotice { self.lastNotice=n.id; self.notice=n; UINotificationFeedbackGenerator().notificationOccurred(.success) } else if s.notice == nil { self.notice=nil }
-                    if self.video==nil { self.openVideo(p,id:id) }
+                    let now=ProcessInfo.processInfo.systemUptime
+                    if !self.socketReady { self.applyStatus(s, call:nil, fromSocket:false) }
+                    else if now-self.lastStatus > 1 {
+                        // HTTP is only a freshness check; never authorizes a call.
+                        if s.route == self.status?.route, s.ready == self.status?.ready { self.lastStatus=now }
+                        else { self.closeSocket() }
+                    }
+                    if self.tracker.live(now:now)==nil { self.phoneCall=nil }
                     if self.socket==nil { self.openSocket(p,id:id) }
-                } catch { guard let self,self.connectionID==id else{return};self.status=nil;self.frame=nil;self.cancelContact();self.closeSocket();self.message="Connexion interrompue, nouvelle tentative…" }
+                } catch { guard let self,self.connectionID==id else{return};self.status=nil;self.stopVideo();self.closeSocket();self.message="Connexion interrompue, nouvelle tentative…" }
                 try? await Task.sleep(nanoseconds:500_000_000)
             }
         }
     }
+    private func applyStatus(_ s:Status, call prompt:PhoneCall?, fromSocket:Bool) {
+        if let contact, contact.route != s.route || !s.ready { cancelContact() }
+        status=s; lastStatus=ProcessInfo.processInfo.systemUptime
+        message=s.game_hooked==true ? "Connecté" : "En attente du jeu"
+        if let n=s.notice,n.id>0,n.id != lastNotice {
+            lastNotice=n.id; notice=n
+            if !fromSocket && foreground && vibrationEnabled { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+        } else if s.notice == nil { notice=nil }
+        if fromSocket {
+            let previous=phoneCall
+            tracker.update(foreground && s.game_hooked==true && s.standby_notices==true && s.viewer==false && s.ws==true ? prompt : nil,now:lastStatus)
+            phoneCall=tracker.live(now:lastStatus)
+            if let phoneCall, phoneCall.id != previous?.id {
+                pendingCallID=nil;callPending=false
+            }
+            if phoneCall == nil { callPending=false;pendingCallID=nil }
+            if s.call_handoff==true {
+                yieldedForCall=true;returnRoute=s.route;stopVideo()
+            }
+            if yieldedForCall, let phoneCall { returnCallID=phoneCall.id;returnRoute=s.route }
+            if yieldedForCall, phoneCall==nil, let ended=returnCallID, s.ended_call_id==ended,
+               let route=returnRoute, s.route==(route == UInt32.max ? 1 : route+1), s.phone_visible==true, s.view_only != true {
+                yieldedForCall=false;returnCallID=nil;returnRoute=nil
+            }
+        }
+        // A standby WebSocket must not create an MJPEG viewer: the host only
+        // exposes call prompts when nobody owns the live stream.
+        if s.phone_visible != true || s.stowing==true || s.call_handoff==true || phoneCall != nil || yieldedForCall {
+            stopVideo()
+        } else if socketReady, foreground, video==nil, let p=pairing {
+            openVideo(p,id:connectionID)
+        }
+    }
+    private func stopVideo() {
+        cancelContact(); videoID=UUID(); video?.stop();video=nil;frame=nil
+    }
     private func openVideo(_ p:Pairing,id:UUID) {
-        let v=VideoStream(onFrame:{[weak self] f in Task{@MainActor in guard let self,self.connectionID==id else{return};self.frame=f}}, onEnd:{[weak self] in Task{@MainActor in guard let self,self.connectionID==id else{return};self.video=nil;self.frame=nil;self.cancelContact()}})
+        let vID=UUID();videoID=vID
+        let v=VideoStream(onFrame:{[weak self] f in Task{@MainActor in guard let self,self.connectionID==id,self.videoID==vID else{return};self.frame=f}}, onEnd:{[weak self] in Task{@MainActor in guard let self,self.connectionID==id,self.videoID==vID else{return};self.video=nil;self.frame=nil;self.cancelContact()}})
         video=v;do{try v.start(p)}catch{video=nil}
+    }
+    func setForeground(_ active:Bool) {
+        foreground=active
+        if !active { phoneAudio.stop(); stopVideo(); tracker.clear(); phoneCall=nil; callPending=false }
+    }
+    func callAction(_ action:PhoneCall.Action) {
+        let now=ProcessInfo.processInfo.systemUptime
+        guard foreground,socketReady,video==nil,status?.viewer==false,
+              let prompt=tracker.live(now:now),pendingCallID != prompt.id,
+              let task=socket,let json=prompt.command(action) else{return}
+        pendingCallID=prompt.id;callPending=true
+        let id=connectionID,previous=inputTask
+        inputTask=Task { [weak self] in
+            await previous?.value
+            guard let self,!Task.isCancelled,self.connectionID==id,self.socket===task,self.socketReady,
+                  self.foreground,self.video==nil,self.status?.viewer==false,
+                  let live=self.tracker.live(now:ProcessInfo.processInfo.systemUptime),
+                  live.id==prompt.id,live.revision==prompt.revision,live.phase==prompt.phase else {
+                if let self,self.connectionID==id,self.pendingCallID==prompt.id { self.pendingCallID=nil;self.callPending=false };return
+            }
+            do { try await task.send(.string(json)) }
+            catch { if self.socket===task { self.closeSocket() } }
+        }
     }
     private func openSocket(_ p:Pairing,id:UUID) {
         do {
@@ -77,11 +157,20 @@ import UIKit
                               let json=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{continue}
                         if json["t"] as? String == "status" {
                             let s=try JSONDecoder().decode(Status.self,from:data)
-                            if let old=self.contact,old.route != s.route || !s.ready {self.cancelContact()}
-                            self.status=s;self.lastStatus=ProcessInfo.processInfo.systemUptime
+                            var prompt:PhoneCall?
+                            if let obj=json["phone_call"],let encoded=try? JSONSerialization.data(withJSONObject:obj,options:[.fragmentsAllowed]) {
+                                prompt=try? JSONDecoder().decode(PhoneCall.self,from:encoded)
+                            }
                             self.socketReady=true
+                            self.applyStatus(s,call:prompt,fromSocket:true)
+                        } else if json["t"] as? String == "phone_sound" {
+                            if let sound=try? JSONDecoder().decode(PhoneSound.self,from:data) {
+                                self.phoneAudio.play(sound,active:self.foreground,standby:self.video==nil && self.phoneCall==nil && !self.yieldedForCall,audio:self.soundEnabled,haptics:self.vibrationEnabled)
+                            }
+                        } else if json["t"] as? String == "phone_ring_stop" {
+                            if let ringID=json["id"] as? Int { self.phoneAudio.stopRing(ringID) }
                         } else if json["t"] as? String == "error" {
-                            self.message="Commande refusée par le jeu."
+                            self.message="Commande refusée par le jeu.";if json["command"] as? String == "phone_call" { self.callPending=false;self.pendingCallID=nil }
                             self.cancelContact()
                         }
                     }
@@ -94,18 +183,20 @@ import UIKit
     }
     private func closeSocket(){
         if gestureRoute != nil {gestureBlocked=true}; contact=nil;socketReady=false
+        tracker=CallTracker();phoneCall=nil;callPending=false;pendingCallID=nil;phoneAudio.stop();stopVideo()
+        returnCallID=nil;returnRoute=nil
         socketReader?.cancel();socketReader=nil
         inputTask?.cancel();inputTask=nil
         socket?.cancel(with:.goingAway,reason:nil);socket=nil
         socketSession?.invalidateAndCancel();socketSession=nil
     }
     var ready: Bool {
-        guard socketReady,let s=status,let f=frame,s.ready,s.route==f.route else{return false}
+        guard foreground,phoneCall==nil,socketReady,let s=status,let f=frame,s.ready,s.route==f.route else{return false}
         let now=ProcessInfo.processInfo.systemUptime
         return now-lastStatus<2.0 && now-f.stamp<1.8
     }
     private func call(_ path:String,_ values:[String:String],route:UInt32?=nil) {
-        guard socketReady,let task=socket else{return};let id=connectionID;let previous=inputTask
+        guard foreground,socketReady,let task=socket else{return};let id=connectionID;let previous=inputTask
         let sentAt=ProcessInfo.processInfo.systemUptime
         var command:[String:Any]=["t":String(path.split(separator:"/").last ?? "")]
         for (k,v) in values {
@@ -125,17 +216,20 @@ import UIKit
             do { try await task.send(.string(json)) } catch {if self.socket===task {self.closeSocket();self.message="Canal de commandes interrompu."}}
         }
     }
-    func wake(){ guard connected,socketReady,status?.game_hooked==true else{return};call("/api/unlock",[:]) }
-    func stow(){ cancelContact();call("/api/lock",[:]) }
+    func wake(){ guard foreground,connected,socketReady,status?.game_hooked==true,phoneCall==nil else{return}
+        yieldedForCall=false;returnCallID=nil;returnRoute=nil
+        if status?.phone_visible==true,let s=status { applyStatus(s,call:nil,fromSocket:false) } else { call("/api/unlock",[:]) }
+    }
+    func stow(){ guard phoneCall==nil else{return};cancelContact();call("/api/lock",[:]);stopVideo() }
     func disconnect(){
-        poll?.cancel();poll=nil;closeSocket();gestureRoute=nil;gestureBlocked=false;connectionID=UUID();video?.stop();video=nil;api=nil;connected=false;status=nil;frame=nil;message="Déconnecté";notice=nil
+        poll?.cancel();poll=nil;closeSocket();gestureRoute=nil;gestureBlocked=false;connectionID=UUID();stopVideo();yieldedForCall=false;api=nil;connected=false;status=nil;frame=nil;message="Déconnecté";notice=nil
     }
     func forget(){disconnect();Vault.clear();pairing=nil}
     func button(_ btn:String){
         guard ready,let s=status,!(s.back_only == true && btn != "B") else{return}
         // MVP: common navigation only, no unscoped gamepad commands.
         guard ["UP","DOWN","LEFT","RIGHT","A","B"].contains(btn) else{return}
-        call("/api/input",["btn":btn,"ms":"55"],route:s.route);UISelectionFeedbackGenerator().selectionChanged()
+        call("/api/input",["btn":btn,"ms":"55"],route:s.route);if vibrationEnabled { UISelectionFeedbackGenerator().selectionChanged() }
     }
     func camera(_ action:String){ guard ready,let s=status,s.camera==true,["take","selfie","light","zoom_in","zoom_out","exit"].contains(action) else{return};call("/api/camera",["action":action],route:s.route) }
     func tap(_ point:CGPoint, start:CGPoint, end:Bool){
@@ -151,7 +245,7 @@ import UIKit
         let x=Double(max(0,min(1,point.x))),y=Double(max(0,min(1,point.y)))
         if end {
             guard let old=contact,old.route==s.route else{return};contact=nil
-            call("/api/touch",["x":String(x),"y":String(y),"down":"0"],route:old.route);UISelectionFeedbackGenerator().selectionChanged()
+            call("/api/touch",["x":String(x),"y":String(y),"down":"0"],route:old.route);if vibrationEnabled && s.confirm_touch != true { UISelectionFeedbackGenerator().selectionChanged() }
         } else if contact==nil {
             contact=(s.route,x,y);call("/api/touch",["x":String(x),"y":String(y),"down":"1"],route:s.route)
         } else if let old=contact,old.route==s.route, hypot(x-old.x,y-old.y)>0.035,!waitingInput {

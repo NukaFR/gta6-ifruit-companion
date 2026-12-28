@@ -66,6 +66,8 @@ struct PairLink {
 
 struct Status: Decodable {
     let phone_visible, game_hooked, viewer, stowing, touch, view_only, scoped_input, frame_routes, camera, menu_touch, managed_app, back_only, landscape: Bool?
+    let standby_notices, ws, call_handoff, confirm_touch: Bool?
+    let ended_call_id: Int?
     let route_id: UInt32?
     let app: String?
     let notice: Notice?
