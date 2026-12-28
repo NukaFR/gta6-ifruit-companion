@@ -1,25 +1,79 @@
-# iFruit Companion iOS (prototype)
+# iFruit Companion iOS — guide d'installation et de développement
 
-Client SwiftUI natif GPL-3.0-or-later, basé sur le protocole iFruit Companion 0.7.0 (iggut). Aucun asset du jeu, aucun WebView, aucun changement des fichiers de jeu. Compatible en théorie avec PengVIn 0.3.3 et le mod upstream 0.7.0. **Prototype non compilé/testé sur iOS à ce stade.**
+**Version 0.1.1** · SwiftUI natif · iOS 17+ · GPL-3.0-or-later
 
-## Installation sur iPhone
+Ce client fonctionne indépendamment du jeu : il communique avec le serveur iFruit Companion upstream. Aucun WebView ni modification supplémentaire des fichiers du jeu n'est nécessaire côté iOS. Il a été conçu pour le protocole 0.7.0 ; la compatibilité avec la version 0.8.0 du mod, y compris son HTTPS optionnel, reste à valider sur appareil réel.
 
-Le workflow GitHub Actions `Build iFruit iOS` peut compiler sur macOS et produire une IPA non signée, seulement si les tests préalables passent. Télécharge l'artefact, extrait l'IPA, puis signe-la avec SideStore. En local Mac : installe Xcode et XcodeGen (`brew install xcodegen`), puis `cd ios && xcodegen generate` et ouvre le projet.
+## Compilation de l'IPA sur Mac
 
-## Utilisation
+Préparer Xcode avec le SDK iOS, XcodeGen et Git. La compilation ARM64 de la version 0.1.1 a réussi avec Xcode 27.3. Depuis un nouveau checkout :
 
-Sur CachyOS, installe d'abord le mod upstream officiel iFruit Companion 0.7.0 depuis Mods → Browse de PengVIn. Autorise son accès réseau uniquement sur ton LAN. Lance le jeu. Sur iPhone, ouvre l'application et saisis la véritable IP locale, le token et le PIN du mod, ou copie le lien QR `/setup#...` dans les réglages. Le lien iFruit `ifruit://pair?...` ouvre également le client. Vérifie l'adresse avant de confirmer l'appairage. Ne partage jamais le QR, le jeton ou le PIN. Ne transfère pas le port 8768 sur Internet.
+```bash
+git clone --branch ios-native https://github.com/NukaFR/gta6-ifruit-companion.git
+cd gta6-ifruit-companion/ios
+brew install xcodegen
+xcodegen generate
+```
 
-## Périmètre v0.1
+Pour ouvrir le projet : `open iFruitCompanion.xcodeproj`.
 
-- Interface SwiftUI, appairage local, stockage Keychain, flux JPEG du téléphone et commandes tactiles scellées au numéro de route, navigation, caméra de base, alertes en premier plan.
-- Client séparé du serveur; aucun changement au runtime PengVIn. Le MVP ne prend pas en charge les appels interactifs en veille, le gyro, les gestes multitouch, les notifications système en arrière-plan, les apps paysages ou la saisie clavier avancée. Les écrans sans route fiable sont en lecture seule. Pas de garantie pour des mods tiers. Pas de promesse de performances avant essai réel.
-- Protocole HTTP local de l'upstream : les identifiants et images ne sont pas chiffrés sur le LAN; réseau privé de confiance uniquement. L'app refuse les hôtes publics et les redirections. HTTPS peut être utilisé si le serveur fournit un certificat valide. Les commandes utilisent WebSocket authentifié, tandis que le statut de secours et la vidéo restent en HTTP. La fermeture de la connexion libère les contacts côté serveur.
+Pour construire un IPA non signé, dans le terminal, toujours depuis le dossier `ios` :
 
-## Tests à exécuter
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+xcodebuild -project iFruitCompanion.xcodeproj \
+  -scheme iFruitCompanion -configuration Release \
+  -sdk iphoneos -destination 'generic/platform=iOS' \
+  -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 
-Tests XCTest pour l'appairage, les routes JPEG, le découpage du flux et la garde sur la route. Sur matériel : appairage, ouverture/rangement, navigation et changement d'écran pendant glisser, paysage, perte du réseau, reconnexion, non-interférence avec la DualSense, mesures FPS / latence sur les mêmes scènes. Ne pas publier de build comme testé avant ces essais.
+mkdir -p Payload
+ditto build/Build/Products/Release-iphoneos/iFruitCompanion.app Payload/iFruitCompanion.app
+zip -qry iFruitCompanion-v0.1.1-unsigned.ipa Payload
+unzip -t iFruitCompanion-v0.1.1-unsigned.ipa
+```
 
-Crédits : [iggut/gta6-ifruit-companion](https://github.com/iggut/gta6-ifruit-companion), licence GPL-3.0-or-later ; les références au protocole et aux garde-fous viennent de l'implémentation Android upstream. Voir LICENSE du dépôt.
+Le fichier obtenu est **non signé** : importez-le dans SideStore ou signez-le via votre méthode de sideload habituelle. Il conserve l'identifiant de bundle `fr.nukafr.ifruitcompanion` (avant éventuel ajustement par l'outil de signature). Aucun compte développeur payant n'est nécessaire pour cette compilation non signée. Les restrictions de signature de votre méthode de sideload s'appliquent ensuite.
 
-Ce prototype a été développé pour le protocole 0.7.0. La compatibilité avec le serveur 0.8.0 (dont le mode HTTPS optionnel) reste à vérifier sur appareil. Utilisez le mode HTTP uniquement sur le réseau privé de confiance.
+Le [workflow GitHub Actions](https://github.com/NukaFR/gta6-ifruit-companion/actions/workflows/ios-native.yml) peut aussi générer l'artefact `iFruitCompanion-unsigned-ipa` si la compilation et les tests réussissent. Les premières tentatives hébergées ont été annulées avant compilation ; l'IPA validé a été construit localement.
+
+## Préparer PengVIn
+
+1. Installer le mod **iFruit Companion** dans le navigateur de mods de PengVIn sur Linux, ou suivre le [guide original](../docs/guide.md#pengvin).
+2. Lancer le jeu et autoriser le réseau local.
+3. Ouvrir `http://127.0.0.1:18767/` **sur le PC** et choisir l'adresse IPv4 privée du PC.
+4. Générer un nouveau QR d'appairage.
+
+Le port **18767** sert à la page de configuration locale du PC ; le relais de l'iPhone utilise normalement **8768** (ou le port indiqué par la configuration). Restreindre l'accès au relais aux appareils de confiance.
+
+## Appairer l'iPhone
+
+- Mettre les deux appareils sur le même LAN privé. Autoriser iFruit à accéder au réseau local dans iOS.
+- Depuis le QR, copier le lien `http://<IP-du-PC>:<port>/setup#...` dans le presse-papiers ; ne pas appairer Safari en utilisant le même code. Le client accepte aussi un lien `ifruit://pair?host=...&code=...` correctement encodé.
+- Dans iFruit, ouvrir **Réglages** et coller le lien, ou saisir manuellement l'adresse du relais, le **jeton** et le **PIN à quatre chiffres** (y compris les zéros initiaux) du fichier d'appairage du serveur. Vérifier l'adresse et toucher **Appairer et connecter**.
+- Ouvrir iFruit dans le jeu, ou toucher **Ouvrir iFruit** lorsque la connexion est prête. **Ranger** referme le téléphone. Les commandes de navigation deviennent disponibles lorsque le flux et l'état du serveur sont synchronisés.
+
+Un code QR expire en cinq minutes et ne peut servir qu'une fois. Créer un nouveau code après un essai web. Le prototype accepte uniquement les adresses IPv4 privées (dont les adresses IPv4 Tailscale) et refuse les noms d'hôtes, redirections et IP publiques. HTTPS nécessite un certificat accepté par iOS ; ne pas contourner sa vérification.
+
+## Fonctions et limitations
+
+Le client implémente le flux JPEG et la navigation tactile protégée par l'identifiant de route, les boutons directionnels, les contrôles photo de base (orientation tactile, zoom, photo, selfie), les alertes en premier plan, des retours haptiques iOS simples et l'appairage sauvegardé dans Keychain. Les écrans sans route fiable sont en lecture seule. Les commandes sont envoyées via WebSocket authentifié.
+
+Ne sont pas encore disponibles : appels interactifs en veille, notifications système en arrière-plan, sons et vibrations avancés, gyroscope, multitouch, saisie clavier avancée et contrôle tactile des écrans iFruit en paysage. Ces fonctions existent pour certaines dans le client Android original : il ne faut pas les confondre avec celles du port iOS.
+
+## Tests
+
+- **0.1.0 :** quatre tests XCTest passés sur simulateur avec Xcode 27.3 (validation d'adresse, lien d'appairage, route JPEG et flux multipart).
+- **0.1.1 :** compilation Release ARM64 réussie, icônes et `Assets.car` présents dans le paquet, intégrité ZIP vérifiée. Le changement est limité à l'icône et au numéro de version.
+- **Restent à vérifier sur matériel réel :** appairage 0.8.0, navigation, caméra, changement d'écran pendant un glissement, perte du réseau, reconnexion, coexistence avec la manette et latence.
+
+Pour lancer les tests, choisir le simulateur iPhone dans Xcode, puis **Product → Test**.
+
+## Confidentialité et dépannage
+
+Si l'iPhone n'arrive pas à se connecter, vérifier le réseau local, l'adresse du relais, le port, l'autorisation iOS et le pare-feu du PC. Tester le client web upstream avec **un QR distinct** pour isoler un éventuel souci côté serveur.
+
+Les identifiants sont conservés dans le trousseau iOS ; le flux HTTP et ses identifiants ne sont pas chiffrés sur le LAN. Utiliser uniquement un réseau de confiance et **ne jamais publier les QR, jetons ou PIN**, ni rediriger le port du relais vers Internet.
+
+## Crédits
+
+Client iOS basé sur le protocole et les garde-fous du projet [iggut/gta6-ifruit-companion](https://github.com/iggut/gta6-ifruit-companion), sous GPL-3.0-or-later. Voir la [licence](../LICENSE) et les [crédits upstream](../docs/development.md#credits-and-license).
