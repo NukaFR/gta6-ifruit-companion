@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>Put the in-game iFruit in your hand.</strong><br/>
-  Answer incoming calls, read live notifications, reply to timed mod requests, browse phone apps and aim the live camera viewfinder from your Android phone — or any browser.
+  Answer incoming calls, read live notifications, reply to timed mod requests, browse phone apps and aim the live camera viewfinder from your iPhone — or any browser.
 </p>
 
 <p align="center">
