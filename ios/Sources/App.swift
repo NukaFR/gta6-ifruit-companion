@@ -10,7 +10,10 @@ struct RootView: View {
     @EnvironmentObject var model: Companion
     @Environment(\.scenePhase) var phase
     @State private var setup=false
-    @State private var address="",token="",pin="",link=""
+    @State private var address=""
+    @State private var token=""
+    @State private var pin=""
+    @State private var link=""
     @State private var proposal: PairLink?
     var body: some View {
         VStack(spacing:12){
